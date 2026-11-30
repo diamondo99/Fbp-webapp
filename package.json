@@ -1,0 +1,10 @@
+{
+  "name": "fbp-webapp",
+  "private": true,
+  "type": "module",
+  "description": "Grow plans for a polyhedral plant pot with ArUco markers",
+  "scripts": {
+    "start": "python3 -m http.server 8000",
+    "test": "node --test tests/*.test.js"
+  }
+}
