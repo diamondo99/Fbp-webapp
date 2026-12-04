@@ -388,8 +388,6 @@ async function renderCollect() {
     $('#collect-summary').textContent =
       `${c.positions.length} position${c.positions.length === 1 ? '' : 's'} × ${c.daysPerPosition} days = ${days.length} days. ` +
       `Stem length about ${Math.round(s.lengths.at(-1))} mm. Slide back to see how it grew.`;
-  } else if (page === 'collect') {
-    cameras.collect.start();
   }
 }
 
@@ -515,7 +513,6 @@ async function renderFollow() {
   $('#follow-hint-toggle').closest('label').hidden = finished;
   $('#follow-camera').hidden = finished;
   if (finished) cameras.follow?.stop();
-  else if (page === 'follow') cameras.follow?.start();
 
   positionsList($('#follow-list'), positions, {
     extra: (p, i) => {
@@ -650,13 +647,11 @@ async function show(name) {
   renderHeader();
   if (page === 'home') {
     renderToday();
-    cameras.home.start();
   } else if (page === 'plan') {
     await renderPlanPage();
   } else if (page === 'collect') {
     await renderCollect();
   } else if (page === 'paint') {
-    cameras.paint.start();
     renderPaint();
   } else if (page === 'follow') {
     await renderFollow();

@@ -26,7 +26,7 @@ Data is saved on the phone (browser storage), per profile.
 
 | Page | What it is for |
 |------|----------------|
-| **Home** | The project name (markers 0–10), the date and the day of the grow plan. A live camera box: the app checks the markers while you aim and warns when too few can be read. A good picture logs today's position and opens the grow plan. |
+| **Home** | The project name (markers 0–10), the date and the day of the grow plan. A camera box (off until you press *Turn camera on*; the same button turns it off): the app checks the markers while you aim and warns when too few can be read. A good picture logs today's position and opens the grow plan. |
 | **Grow plan** | The 3D view (plant, target line from red `#E82F17` today to dark blue `#0B054D` further away, the window), the day slider, the plan steps and Setup. |
 | **Test 1 · Collect** | Take any number of pictures; each position counts as 3 days (changeable). The plant is only shown after *Done*. |
 | **Test 2 · Paint** | Each picture adds a position with a days slider; the plant updates live. |

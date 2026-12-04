@@ -1,7 +1,8 @@
 // Live camera in a reserved rectangle, with a marker check on the preview.
 //
 // mountCamera(container, { getPot, onPicture }) builds the box. The camera
-// runs only while the page is shown: call start() and stop().
+// is off until the user presses "Turn camera on" (the same button turns it
+// off again). Leaving the page calls stop().
 // onPicture(canvas) gets the full-size frame when the user takes a picture
 // (or a picked file, when there is no camera).
 
@@ -15,11 +16,12 @@ export function mountCamera(container, { getPot, onPicture, shootLabel = 'Take p
     <div class="camera">
       <video playsinline muted autoplay></video>
       <canvas class="overlay"></canvas>
-      <div class="cam-msg"></div>
+      <div class="cam-msg">Camera is off.</div>
       <div class="cam-status" hidden></div>
     </div>
     <div class="actions cam-actions">
-      <button type="button" class="primary shoot">${shootLabel}</button>
+      <button type="button" class="secondary cam-toggle" aria-pressed="false">Turn camera on</button>
+      <button type="button" class="primary shoot" disabled>${shootLabel}</button>
       <label class="button secondary upload">Use a saved photo<input type="file" accept="image/*" hidden></label>
     </div>
     <p class="status cam-note"></p>`;
@@ -28,6 +30,13 @@ export function mountCamera(container, { getPot, onPicture, shootLabel = 'Take p
   const msg = container.querySelector('.cam-msg');
   const status = container.querySelector('.cam-status');
   const shoot = container.querySelector('.shoot');
+  const toggle = container.querySelector('.cam-toggle');
+
+  const setToggle = (on) => {
+    toggle.textContent = on ? 'Turn camera off' : 'Turn camera on';
+    toggle.setAttribute('aria-pressed', String(on));
+  };
+  toggle.addEventListener('click', () => (wanted ? stop() : start()));
   const fileInput = container.querySelector('input[type=file]');
 
   let stream = null;
@@ -42,10 +51,13 @@ export function mountCamera(container, { getPot, onPicture, shootLabel = 'Take p
 
   async function start() {
     wanted = true;
+    setToggle(true);
     if (stream) return;
     if (!navigator.mediaDevices?.getUserMedia) {
       setMsg('The camera needs https (or localhost). Use a saved photo instead.');
       shoot.disabled = true;
+      wanted = false;
+      setToggle(false);
       return;
     }
     setMsg('Starting the camera…');
@@ -67,6 +79,8 @@ export function mountCamera(container, { getPot, onPicture, shootLabel = 'Take p
     } catch (err) {
       setMsg(`No camera: ${err.message || err.name}. Use a saved photo instead.`);
       shoot.disabled = true;
+      wanted = false;
+      setToggle(false);
     }
   }
 
@@ -77,6 +91,9 @@ export function mountCamera(container, { getPot, onPicture, shootLabel = 'Take p
     if (stream) stream.getTracks().forEach((t) => t.stop());
     stream = null;
     video.srcObject = null;
+    shoot.disabled = true;
+    setToggle(false);
+    setMsg('Camera is off.');
     status.hidden = true;
     overlay.getContext('2d').clearRect(0, 0, overlay.width, overlay.height);
   }
