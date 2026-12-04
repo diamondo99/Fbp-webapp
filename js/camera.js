@@ -1,0 +1,138 @@
+// Live camera in a reserved rectangle, with a marker check on the preview.
+//
+// mountCamera(container, { getPot, onPicture }) builds the box. The camera
+// runs only while the page is shown: call start() and stop().
+// onPicture(canvas) gets the full-size frame when the user takes a picture
+// (or a picked file, when there is no camera).
+
+import { scanLive, outline } from './photo.js';
+
+const LIVE_INTERVAL_MS = 400;
+
+export function mountCamera(container, { getPot, onPicture, shootLabel = 'Take picture' }) {
+  container.classList.add('camera-block');
+  container.innerHTML = `
+    <div class="camera">
+      <video playsinline muted autoplay></video>
+      <canvas class="overlay"></canvas>
+      <div class="cam-msg"></div>
+      <div class="cam-status" hidden></div>
+    </div>
+    <div class="actions cam-actions">
+      <button type="button" class="primary shoot">${shootLabel}</button>
+      <label class="button secondary upload">Use a saved photo<input type="file" accept="image/*" hidden></label>
+    </div>
+    <p class="status cam-note"></p>`;
+  const video = container.querySelector('video');
+  const overlay = container.querySelector('.overlay');
+  const msg = container.querySelector('.cam-msg');
+  const status = container.querySelector('.cam-status');
+  const shoot = container.querySelector('.shoot');
+  const fileInput = container.querySelector('input[type=file]');
+
+  let stream = null;
+  let timer = null;
+  let busy = false;
+  let wanted = false;
+
+  const setMsg = (text) => {
+    msg.textContent = text || '';
+    msg.hidden = !text;
+  };
+
+  async function start() {
+    wanted = true;
+    if (stream) return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setMsg('The camera needs https (or localhost). Use a saved photo instead.');
+      shoot.disabled = true;
+      return;
+    }
+    setMsg('Starting the camera…');
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } },
+        audio: false,
+      });
+      if (!wanted) {
+        s.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      stream = s;
+      video.srcObject = stream;
+      await video.play().catch(() => {});
+      setMsg('');
+      shoot.disabled = false;
+      timer = setInterval(liveCheck, LIVE_INTERVAL_MS);
+    } catch (err) {
+      setMsg(`No camera: ${err.message || err.name}. Use a saved photo instead.`);
+      shoot.disabled = true;
+    }
+  }
+
+  function stop() {
+    wanted = false;
+    clearInterval(timer);
+    timer = null;
+    if (stream) stream.getTracks().forEach((t) => t.stop());
+    stream = null;
+    video.srcObject = null;
+    status.hidden = true;
+    overlay.getContext('2d').clearRect(0, 0, overlay.width, overlay.height);
+  }
+
+  function liveCheck() {
+    const pot = getPot();
+    if (busy || !pot || video.readyState < 2 || !container.offsetParent) return;
+    busy = true;
+    try {
+      const { detections, quality, width, height } = scanLive(pot, video);
+      // Match the overlay to the video as shown (object-fit: cover).
+      const cw = video.clientWidth;
+      const ch = video.clientHeight;
+      overlay.width = cw;
+      overlay.height = ch;
+      const ctx = overlay.getContext('2d');
+      ctx.clearRect(0, 0, cw, ch);
+      if (width) {
+        const f = Math.max(cw / width, ch / height);
+        outline(ctx, detections, f, (cw - width * f) / 2, (ch - height * f) / 2);
+      }
+      status.hidden = false;
+      status.className = `cam-status ${quality.level}`;
+      status.textContent = quality.level === 'bad' ? `⚠ ${quality.message}` : quality.message;
+    } finally {
+      busy = false;
+    }
+  }
+
+  shoot.addEventListener('click', () => {
+    if (!video.videoWidth) return;
+    const c = document.createElement('canvas');
+    c.width = video.videoWidth;
+    c.height = video.videoHeight;
+    c.getContext('2d').drawImage(video, 0, 0);
+    flash();
+    onPicture(c);
+  });
+
+  fileInput.addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const c = document.createElement('canvas');
+    c.width = bitmap.width;
+    c.height = bitmap.height;
+    c.getContext('2d').drawImage(bitmap, 0, 0);
+    onPicture(c);
+  });
+
+  function flash() {
+    container.querySelector('.camera').classList.remove('flash');
+    void container.offsetWidth;
+    container.querySelector('.camera').classList.add('flash');
+  }
+
+  return { start, stop, setBusy: (b) => (shoot.disabled = b || !stream) };
+}

@@ -1,160 +1,80 @@
-// UI: ties the pot, the plan, the simulation, the 3D view and the photo
-// check together. State lives in localStorage on the phone.
+// User interface: pages (home, grow plan, three test modes, profiles), the
+// live camera, and the 3D views. Data is kept per profile in localStorage.
 
 import { loadPot, POTS, allowedBottoms, windowFaces, poseTransform, defaultPose } from './pot.js';
-import { DEFAULT_GROWTH } from './growth.js';
 import {
   generatePlan, totalDays, expandPlan, effectiveDays, deviations, targetShape,
   compressDays, dayNumber, stepAt,
 } from './planner.js';
-import { markerSvg, detectMarkers } from './aruco.js';
-import { restingFace } from './orientation.js';
+import { markerSvg } from './aruco.js';
 import { PotViewer } from './viewer.js';
+import { mountCamera } from './camera.js';
+import { analyzePicture, drawPreview } from './photo.js';
+import { simulatePositions, followTarget, followPositions, matchScore } from './modes.js';
+import { loadStore, saveStore, activeProfile, newProfile, newPlanState, newTests, todayIso } from './store.js';
 
-const STORAGE_KEY = 'fbp-grow-plan-v1';
 const $ = (sel) => document.querySelector(sel);
+const PAGES = ['home', 'plan', 'collect', 'paint', 'follow', 'profiles'];
+const PROJECT_NAME_IDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
-const todayIso = () => new Date().toISOString().slice(0, 10);
+let store = loadStore();
+let profile = activeProfile(store);
+const state = () => profile.plan;
+const tests = () => profile.tests;
 
-function newState(potName = 'dodecahedron', days = 28) {
-  return {
-    pot: potName,
-    startDate: todayIso(),
-    days,
-    seed: Math.floor(Math.random() * 1e9),
-    plan: null, // filled once the pot is loaded
-    log: {}, // day -> { bottom, window, source }
-    growth: { ...DEFAULT_GROWTH },
-  };
-}
-
-function loadState() {
-  try {
-    const s = JSON.parse(localStorage.getItem(STORAGE_KEY));
-    if (s && s.pot && POTS[s.pot]) return { ...newState(), ...s, growth: { ...DEFAULT_GROWTH, ...s.growth } };
-  } catch {
-    /* ignore */
-  }
-  return newState();
-}
-
-function saveState() {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    /* private mode: the app still works, it just forgets on reload */
-  }
-}
-
-let state = loadState();
 let pot = null;
-let shape = null; // current target simulation
-let viewer = null;
+let shape = null; // current target simulation of the grow plan
+let page = 'home';
+let planBanner = null; // result of the last picture on the home page
+const viewers = {};
+const cameras = {};
 
-const today = () => dayNumber(state.startDate);
-const clampDay = (d) => Math.max(0, Math.min(totalDays(state.plan) - 1, d));
+const save = () => saveStore(store);
+const today = () => dayNumber(state().startDate);
+const clampDay = (d) => Math.max(0, Math.min(totalDays(state().plan) - 1, d));
+const tick = () => new Promise((r) => setTimeout(r, 30));
+const windowDistance = () => Math.max(320, state().growth.maxLengthMm + 80);
 
 // ---------------------------------------------------------------------------
-// Rendering
+// Small render helpers
 // ---------------------------------------------------------------------------
 
-function poseHtml(pose, size = 40) {
+function poseHtml(pose, size = 36) {
   return (
     `<span class="pair"><span><span class="lbl">table</span>${markerSvg(pose.bottom, size)}</span>` +
     `<span><span class="lbl">window</span>${markerSvg(pose.window, size)}</span></span>`
   );
 }
 
-function recompute() {
-  shape = targetShape(pot, state.plan, state.log, state.growth);
-}
-
-function renderViewer(day) {
-  const d = clampDay(day);
-  $('#day-out').textContent = d;
-  const pose = effectiveDays(state.plan, state.log)[d];
-  viewer.setPose(poseTransform(pot, pose));
-  viewer.setStem(shape.points, shape.dayEnds[d], shape.points);
-}
-
-function renderToday() {
-  const t = today();
-  const n = totalDays(state.plan);
-  $('#day-badge').textContent = t < 0 ? `Starts in ${-t} days` : t >= n ? 'Plan finished' : `Day ${t} of ${n - 1}`;
-  const title = $('#today-title');
-  const instr = $('#today-instruction');
-  const status = $('#today-status');
-  status.className = 'status';
-  if (t < 0 || t >= n) {
-    title.textContent = t < 0 ? 'Not started yet' : 'Plan finished';
-    instr.innerHTML = t < 0 ? 'The plan starts on the sprouting date set in Setup.' : 'Generate a new shape in Setup to start again.';
-    $('#today-card .actions').hidden = true;
-    status.textContent = '';
-    return;
-  }
-  $('#today-card .actions').hidden = false;
-  const planned = expandPlan(state.plan)[t];
-  const step = stepAt(state.plan, t);
-  const daysLeft = step.start + state.plan[step.index].days - t;
-  title.textContent = `Today, day ${t}`;
-  instr.innerHTML =
-    `Rest the pot on ${markerSvg(planned.bottom, 44)} and turn ${markerSvg(planned.window, 44)} towards the window.`;
-  const logged = state.log[t];
-  if (logged) {
-    const same = logged.bottom === planned.bottom && logged.window === planned.window;
-    status.innerHTML = same
-      ? 'Logged for today. ✓'
-      : `Logged differently today: ${poseHtml(logged, 28)} The target shape was updated.`;
-    if (!same) status.className = 'status warn';
-  } else {
-    status.textContent = daysLeft > 1 ? `Keep it like this for ${daysLeft} days.` : 'Last day in this position.';
-  }
-}
-
-function renderPlan() {
-  const list = $('#plan-list');
-  const t = today();
-  const devs = new Set(deviations(state.plan, state.log));
-  list.innerHTML = '';
-  let start = 0;
-  state.plan.forEach((step, i) => {
-    const end = start + step.days - 1;
-    const li = document.createElement('li');
-    const isCurrent = t >= start && t <= end;
-    const isPast = t > end;
-    li.className = isCurrent ? 'current' : isPast ? 'past' : '';
-    let offPlan = 0;
-    for (let d = start; d <= end; d++) if (devs.has(d)) offPlan++;
-    const tag = offPlan
-      ? `<span class="tag warn">${offPlan} day${offPlan > 1 ? 's' : ''} placed differently</span>`
-      : `<span class="tag">${isCurrent ? 'now' : isPast ? 'done' : ''}</span>`;
-    li.innerHTML =
-      `<span class="days">Day ${start}${end > start ? `–${end}` : ''}</span>` +
-      `<span><span class="lbl">table</span>${markerSvg(step.bottom, 36)}</span>` +
-      `<span><span class="lbl">window</span>${markerSvg(step.window, 36)}</span>` +
-      tag;
-    const stepStart = start;
-    li.addEventListener('click', () => editStep(i, stepStart));
-    list.appendChild(li);
-    start = end + 1;
+function renderHeader() {
+  $('#project-name').innerHTML = PROJECT_NAME_IDS.map((id) => markerSvg(id, 32)).join('');
+  $('#date-text').textContent = new Date().toLocaleDateString('en-GB', {
+    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
   });
+  const t = today();
+  const n = totalDays(state().plan);
+  $('#day-badge').textContent =
+    t < 0 ? `Grow plan starts in ${-t} day${t === -1 ? '' : 's'}` : t >= n ? 'Grow plan finished' : `Day ${t} of the grow plan`;
+  $('#profile-name').textContent = profile.name;
 }
 
-function renderAll(keepDay = false) {
-  recompute();
-  const n = totalDays(state.plan);
-  const slider = $('#day-slider');
-  slider.max = n - 1;
-  if (!keepDay) slider.value = clampDay(today());
-  renderViewer(Number(slider.value));
-  if (!keepDay) viewer.frame(shape.lengths[shape.lengths.length - 1]);
-  renderToday();
-  renderPlan();
-  saveState();
+async function getViewer(key, canvasSel) {
+  if (!viewers[key]) {
+    const v = new PotViewer($(canvasSel));
+    viewers[key] = v;
+    v.potName = null;
+  }
+  const v = viewers[key];
+  if (v.potName !== state().pot) {
+    v.potName = state().pot;
+    await v.setPotModel(POTS[state().pot].glb);
+  }
+  v.setWindowDistance(windowDistance());
+  return v;
 }
 
 // ---------------------------------------------------------------------------
-// Pose dialog (used for editing a step, logging today, and photo results)
+// Pose dialog (edit a step, log today, confirm a picture)
 // ---------------------------------------------------------------------------
 
 function fillPicker(el, ids, selected, enabledIds, onPick) {
@@ -170,15 +90,28 @@ function fillPicker(el, ids, selected, enabledIds, onPick) {
   }
 }
 
-/**
- * Open the dialog. Resolves with { bottom, window, days } or null.
- */
+/** Resolves with { bottom, window, days } or null. */
 function choosePose({ title, pose, days, showDays, photo }) {
   const dialog = $('#pose-dialog');
   $('#pose-title').textContent = title;
   $('#days-row').hidden = !showDays;
   $('#pose-days').value = days || 1;
   $('#photo-result').hidden = !photo;
+  $('#pose-cancel').textContent = photo ? 'Retake' : 'Cancel';
+  $('#pose-save').textContent = photo && photo.res.quality.level === 'bad' ? 'Use the faces I picked' : 'Save';
+  if (photo) {
+    drawPreview($('#photo-canvas'), photo.canvas, photo.res.detections);
+    const level = photo.res.quality.level;
+    const warn = $('#photo-warn');
+    warn.hidden = level === 'ok';
+    warn.textContent =
+      level === 'bad'
+        ? `⚠ Not enough of the ArUco markers could be read to check the position of the pot. ${photo.res.quality.message} Retake the picture, or pick the faces yourself below.`
+        : level === 'partial'
+          ? '⚠ The window markers (101 and 102) could not be read, so the face towards the window is a guess. Check it below.'
+          : '';
+    $('#photo-text').textContent = photo.res.notes.filter((n) => !/window markers were not found/.test(n)).join(' ');
+  }
   let current = { ...pose };
   const bottoms = allowedBottoms(pot, -1); // the user may do anything; the plan only proposes safe ones
   const draw = () => {
@@ -204,157 +137,677 @@ function choosePose({ title, pose, days, showDays, photo }) {
   });
 }
 
-async function editStep(index, start) {
-  const step = state.plan[index];
-  const res = await choosePose({ title: `Change days ${start}–${start + step.days - 1}`, pose: step, days: step.days, showDays: true });
-  if (!res) return;
-  const days = expandPlan(state.plan);
-  const endOld = start + step.days - 1;
-  const newDays = Math.max(1, res.days);
-  // Replace this step's days, keeping later steps after it (the plan gets longer or shorter).
-  const before = days.slice(0, start);
-  const after = days.slice(endOld + 1);
-  const mid = Array.from({ length: newDays }, () => ({ bottom: res.bottom, window: res.window }));
-  state.plan = compressDays([...before, ...mid, ...after]);
-  state.days = totalDays(state.plan);
-  renderAll(true);
+/**
+ * Read a picture. A clear picture is accepted straight away; otherwise the
+ * dialog shows what was found (with a warning) so the user can retake or fix it.
+ * Resolves with { pose, res } or null (retake).
+ */
+async function readPicture(canvas, fallback, statusEl) {
+  if (statusEl) {
+    statusEl.className = 'status';
+    statusEl.textContent = 'Reading the markers…';
+  }
+  await tick();
+  const res = analyzePicture(pot, canvas, fallback);
+  if (statusEl) statusEl.textContent = '';
+  if (res.quality.level === 'ok') return { pose: res.pose, res };
+  const pose = await choosePose({ title: 'Picture check', pose: res.pose || fallback, photo: { canvas, res } });
+  if (!pose && statusEl) {
+    statusEl.className = 'status warn';
+    statusEl.textContent = res.quality.level === 'bad' ? `Picture not used. ${res.quality.message}` : 'Picture not used. Take another one.';
+  }
+  return pose ? { pose: { bottom: pose.bottom, window: pose.window }, res } : null;
+}
+
+// ---------------------------------------------------------------------------
+// Home
+// ---------------------------------------------------------------------------
+
+function renderToday() {
+  const t = today();
+  const n = totalDays(state().plan);
+  const title = $('#today-title');
+  const instr = $('#today-instruction');
+  const status = $('#today-status');
+  status.className = 'status';
+  const inRange = t >= 0 && t < n;
+  $('#btn-done').hidden = !inRange;
+  $('#btn-other').hidden = !inRange;
+  if (!inRange) {
+    title.textContent = t < 0 ? 'Not started yet' : 'Plan finished';
+    instr.innerHTML = t < 0 ? 'The plan starts on the sprouting date set in Setup.' : 'Generate a new shape in Setup to start again.';
+    status.textContent = '';
+    return;
+  }
+  const planned = expandPlan(state().plan)[t];
+  const step = stepAt(state().plan, t);
+  const daysLeft = step.start + state().plan[step.index].days - t;
+  title.textContent = `Today, day ${t}`;
+  instr.innerHTML = `Rest the pot on ${markerSvg(planned.bottom, 44)} and turn ${markerSvg(planned.window, 44)} towards the window.`;
+  const logged = state().log[t];
+  if (logged) {
+    const same = logged.bottom === planned.bottom && logged.window === planned.window;
+    status.innerHTML = same
+      ? `Logged for today${logged.source === 'photo' ? ' from a picture' : ''}. ✓`
+      : `Logged differently today: ${poseHtml(logged, 28)} The target shape was updated.`;
+    if (!same) status.className = 'status warn';
+  } else {
+    status.textContent = daysLeft > 1 ? `Keep it like this for ${daysLeft} days.` : 'Last day in this position.';
+  }
 }
 
 function logToday(pose, source) {
-  state.log[today()] = { bottom: pose.bottom, window: pose.window, source };
-  renderAll();
+  state().log[today()] = { bottom: pose.bottom, window: pose.window, source };
+  recompute();
+  save();
+}
+
+async function homePicture(canvas) {
+  const t = today();
+  const planned = expandPlan(state().plan)[clampDay(t)];
+  const r = await readPicture(canvas, planned, $('#home-status'));
+  if (!r) return;
+  if (t < 0 || t >= totalDays(state().plan)) {
+    $('#home-status').textContent = 'The grow plan is not running today, so the picture was not logged.';
+    return;
+  }
+  logToday(r.pose, 'photo');
+  planBanner = { pose: r.pose, planned, notes: r.res.notes, auto: r.res.quality.level === 'ok' };
+  location.hash = '#/plan';
 }
 
 // ---------------------------------------------------------------------------
-// Photo check
+// Grow plan
 // ---------------------------------------------------------------------------
 
-async function checkPhoto(file) {
-  const status = $('#today-status');
-  status.className = 'status';
-  status.textContent = 'Looking for markers…';
-  const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
-  const work = document.createElement('canvas');
-  const ctx = work.getContext('2d', { willReadFrequently: true });
-  const getPixels = (w) => {
-    const h = Math.round((bitmap.height * w) / bitmap.width);
-    work.width = w;
-    work.height = h;
-    ctx.drawImage(bitmap, 0, 0, w, h);
-    return ctx.getImageData(0, 0, w, h);
+function recompute() {
+  shape = targetShape(pot, state().plan, state().log, state().growth);
+}
+
+function renderPlanViewer(day) {
+  const v = viewers.plan;
+  if (!v) return;
+  const d = clampDay(day);
+  $('#day-out').textContent = d;
+  const pose = effectiveDays(state().plan, state().log)[d];
+  v.setPose(poseTransform(pot, pose));
+  v.setStem({ points: shape.points, upto: shape.dayEnds[d], ghost: shape.points, ghostDayEnds: shape.dayEnds, today: clampDay(today()) });
+}
+
+function renderBanner() {
+  const el = $('#plan-banner');
+  if (!planBanner) {
+    el.hidden = true;
+    return;
+  }
+  const { pose, planned, notes } = planBanner;
+  const same = pose.bottom === planned.bottom && pose.window === planned.window;
+  el.hidden = false;
+  el.className = `card banner ${same ? 'ok' : 'warn'}`;
+  el.innerHTML =
+    `<div class="instruction">Today's picture: ${poseHtml(pose, 32)}</div>` +
+    `<p class="status">${same ? 'That matches the plan. ✓' : 'That is not the planned position, so the target shape was updated.'}` +
+    `${notes.length ? ' ' + notes.join(' ') : ''}</p>` +
+    `<div class="actions small"><button type="button" class="secondary" id="banner-edit">Change</button>` +
+    `<button type="button" class="secondary" id="banner-close">OK</button></div>`;
+  $('#banner-edit').onclick = async () => {
+    const res = await choosePose({ title: 'How is the pot placed today?', pose });
+    if (!res) return;
+    planBanner.pose = { bottom: res.bottom, window: res.window };
+    logToday(planBanner.pose, 'manual');
+    renderPlanPage();
   };
-  const detections = detectMarkers(window.AR, window.CV, getPixels, bitmap.width, pot.ids);
-  const result = restingFace(pot, detections);
-
-  // Preview with the markers outlined.
-  const preview = $('#photo-canvas');
-  const pw = Math.min(800, bitmap.width);
-  const ph = Math.round((bitmap.height * pw) / bitmap.width);
-  preview.width = pw;
-  preview.height = ph;
-  const pctx = preview.getContext('2d');
-  pctx.drawImage(bitmap, 0, 0, pw, ph);
-  const f = pw / bitmap.width;
-  pctx.lineWidth = 4;
-  pctx.strokeStyle = '#2fd24a';
-  for (const d of detections) {
-    pctx.beginPath();
-    d.corners.forEach((c, i) => (i ? pctx.lineTo(c.x * f, c.y * f) : pctx.moveTo(c.x * f, c.y * f)));
-    pctx.closePath();
-    pctx.stroke();
-  }
-
-  const planned = expandPlan(state.plan)[clampDay(today())];
-  let pose = planned;
-  let text;
-  if (result.bottom == null) {
-    text = detections.length
-      ? 'Found only one marker, so the side on the table is unclear. Take a photo from a bit further away with two or three markers in view, or pick it below.'
-      : 'No markers found. Try more light and hold the phone steady, or pick the faces below.';
-  } else {
-    const w = windowFaces(pot, result.bottom);
-    pose = { bottom: result.bottom, window: w.includes(planned.window) ? planned.window : w[0] };
-    const sure = result.margin > 0.25 && result.confidence > 0.8;
-    const matches = result.bottom === planned.bottom;
-    text =
-      (sure ? 'The pot seems to rest on the face shown below.' : 'Best guess for the face on the table is shown below, but the photo angle makes it uncertain.') +
-      (matches ? ' That matches the plan.' : ' That is not the planned face.') +
-      ' The photo cannot show which side faces the window, so please check that one.';
-  }
-  $('#photo-text').textContent = text;
-  status.textContent = '';
-  const res = await choosePose({ title: 'Photo check', pose, photo: true });
-  if (res) logToday(res, 'photo');
+  $('#banner-close').onclick = () => {
+    planBanner = null;
+    renderBanner();
+  };
 }
 
-// ---------------------------------------------------------------------------
-// Setup
-// ---------------------------------------------------------------------------
+function renderPlanList() {
+  const list = $('#plan-list');
+  const t = today();
+  const devs = new Set(deviations(state().plan, state().log));
+  list.innerHTML = '';
+  let start = 0;
+  state().plan.forEach((step, i) => {
+    const end = start + step.days - 1;
+    const li = document.createElement('li');
+    const isCurrent = t >= start && t <= end;
+    const isPast = t > end;
+    li.className = isCurrent ? 'current' : isPast ? 'past' : '';
+    let offPlan = 0;
+    for (let d = start; d <= end; d++) if (devs.has(d)) offPlan++;
+    const tag = offPlan
+      ? `<span class="tag warn">${offPlan} day${offPlan > 1 ? 's' : ''} placed differently</span>`
+      : `<span class="tag">${isCurrent ? 'now' : isPast ? 'done' : ''}</span>`;
+    li.innerHTML =
+      `<span class="days">Day ${start}${end > start ? `–${end}` : ''}</span>` +
+      `<span><span class="lbl">table</span>${markerSvg(step.bottom, 36)}</span>` +
+      `<span><span class="lbl">window</span>${markerSvg(step.window, 36)}</span>` +
+      tag;
+    const stepStart = start;
+    li.addEventListener('click', () => editStep(i, stepStart));
+    list.appendChild(li);
+    start = end + 1;
+  });
+}
+
+async function renderPlanPage(keepDay = false) {
+  const v = await getViewer('plan', '#viewer');
+  const n = totalDays(state().plan);
+  const slider = $('#day-slider');
+  slider.max = n - 1;
+  if (!keepDay) slider.value = clampDay(today());
+  renderPlanViewer(Number(slider.value));
+  if (!keepDay) v.frame(shape.lengths[shape.lengths.length - 1]);
+  renderBanner();
+  renderPlanList();
+}
+
+async function editStep(index, start) {
+  const step = state().plan[index];
+  const res = await choosePose({ title: `Change days ${start}–${start + step.days - 1}`, pose: step, days: step.days, showDays: true });
+  if (!res) return;
+  const days = expandPlan(state().plan);
+  const endOld = start + step.days - 1;
+  const newDays = Math.max(1, res.days);
+  const before = days.slice(0, start);
+  const after = days.slice(endOld + 1);
+  const mid = Array.from({ length: newDays }, () => ({ bottom: res.bottom, window: res.window }));
+  state().plan = compressDays([...before, ...mid, ...after]);
+  state().days = totalDays(state().plan);
+  recompute();
+  save();
+  renderHeader();
+  renderPlanPage(true);
+}
 
 function fillSetupForm() {
   const f = $('#setup-form');
-  f.pot.value = state.pot;
-  f.startDate.value = state.startDate;
-  f.days.value = state.days;
-  for (const k of ['maxLengthMm', 'growthRate', 'gravitropism', 'phototropism']) f[k].value = state.growth[k];
+  f.pot.value = state().pot;
+  f.startDate.value = state().startDate;
+  f.days.value = state().days;
+  for (const k of ['maxLengthMm', 'growthRate', 'gravitropism', 'phototropism']) f[k].value = state().growth[k];
+}
+
+function regenerate() {
+  state().plan = generatePlan(pot, state().seed, { days: state().days });
+  state().log = {};
+}
+
+// ---------------------------------------------------------------------------
+// Test 1: collect
+// ---------------------------------------------------------------------------
+
+function positionsList(el, positions, { extra, onRemove } = {}) {
+  el.innerHTML = '';
+  positions.forEach((p, i) => {
+    const li = document.createElement('li');
+    li.innerHTML = `<span class="num">${i + 1}</span>${poseHtml(p, 30)}<span class="extra">${extra ? extra(p, i) : ''}</span>`;
+    if (onRemove) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'remove';
+      b.setAttribute('aria-label', `Remove position ${i + 1}`);
+      b.textContent = '×';
+      b.onclick = () => onRemove(i);
+      li.appendChild(b);
+    }
+    el.appendChild(li);
+  });
+}
+
+async function renderCollect() {
+  const c = tests().collect;
+  $('#collect-days').value = c.daysPerPosition;
+  $('#collect-count').textContent = c.positions.length;
+  positionsList($('#collect-list'), c.positions, {
+    onRemove: (i) => {
+      c.positions.splice(i, 1);
+      save();
+      renderCollect();
+    },
+  });
+  $('#collect-capture').hidden = c.done;
+  $('#collect-result').hidden = !c.done;
+  if (c.done) {
+    cameras.collect?.stop();
+    const v = await getViewer('collect', '#collect-viewer');
+    const { days, shape: s } = simulatePositions(pot, c.positions, state().growth, c.daysPerPosition);
+    const slider = $('#collect-slider');
+    slider.max = days.length - 1;
+    slider.value = days.length - 1;
+    const show = (d) => {
+      $('#collect-day').textContent = d;
+      v.setPose(poseTransform(pot, days[d]));
+      v.setStem({ points: s.points, upto: s.dayEnds[d] });
+    };
+    slider.oninput = (e) => show(Number(e.target.value));
+    show(days.length - 1);
+    v.frame(s.lengths.at(-1));
+    $('#collect-summary').textContent =
+      `${c.positions.length} position${c.positions.length === 1 ? '' : 's'} × ${c.daysPerPosition} days = ${days.length} days. ` +
+      `Stem length about ${Math.round(s.lengths.at(-1))} mm. Slide back to see how it grew.`;
+  } else if (page === 'collect') {
+    cameras.collect.start();
+  }
+}
+
+async function collectPicture(canvas) {
+  const c = tests().collect;
+  const fallback = c.positions.at(-1) || defaultPose(pot);
+  const r = await readPicture(canvas, fallback, $('#collect-camera .cam-note'));
+  if (!r) return;
+  c.positions.push(r.pose);
+  save();
+  renderCollect();
+  toast(`Position ${c.positions.length} saved`);
+}
+
+// ---------------------------------------------------------------------------
+// Test 2: paint
+// ---------------------------------------------------------------------------
+
+let paintFramed = false;
+
+async function renderPaintViewer() {
+  const p = tests().paint;
+  const v = await getViewer('paint', '#paint-viewer');
+  const { days, shape: s } = simulatePositions(pot, p.positions, state().growth);
+  v.setPose(poseTransform(pot, days.at(-1) || defaultPose(pot)));
+  v.setStem({ points: s.points });
+  if (!paintFramed) {
+    v.frame(state().growth.maxLengthMm * 0.8);
+    paintFramed = true;
+  }
+  $('#paint-summary').textContent = p.positions.length
+    ? `${days.length} days in ${p.positions.length} position${p.positions.length === 1 ? '' : 's'}. Stem length about ${Math.round(s.lengths.at(-1))} mm.`
+    : 'Take a picture of the pot to add the first position.';
+}
+
+function renderPaint() {
+  const p = tests().paint;
+  positionsList($('#paint-list'), p.positions, {
+    extra: (pos, i) =>
+      `<label class="days-slider">` +
+      `<input type="range" min="1" max="10" value="${pos.days}" data-i="${i}" aria-label="Days in position ${i + 1}">` +
+      `<output>${pos.days} d</output></label>`,
+    onRemove: (i) => {
+      p.positions.splice(i, 1);
+      save();
+      renderPaint();
+    },
+  });
+  $('#paint-list').querySelectorAll('input[type=range]').forEach((input) => {
+    input.addEventListener('input', () => {
+      const i = Number(input.dataset.i);
+      p.positions[i].days = Number(input.value);
+      input.nextElementSibling.textContent = `${input.value} d`;
+      renderPaintViewer();
+    });
+    input.addEventListener('change', save);
+  });
+  renderPaintViewer();
+}
+
+async function paintPicture(canvas) {
+  const p = tests().paint;
+  const fallback = p.positions.at(-1) || defaultPose(pot);
+  const r = await readPicture(canvas, fallback, $('#paint-camera .cam-note'));
+  if (!r) return;
+  p.positions.push({ ...r.pose, days: 3 });
+  save();
+  renderPaint();
+  toast(`Position ${p.positions.length} added`);
+}
+
+// ---------------------------------------------------------------------------
+// Test 3: follow
+// ---------------------------------------------------------------------------
+
+let followFramed = false;
+
+function currentFollow() {
+  const f = tests().follow;
+  const target = followTarget(pot, f.seed, f.days, state().growth);
+  const positions = followPositions(target, f.positions);
+  const user = simulatePositions(pot, positions, state().growth);
+  return { f, target, positions, user };
+}
+
+async function renderFollow() {
+  const { f, target, positions, user } = currentFollow();
+  const v = await getViewer('follow', '#follow-viewer');
+  const doneDays = user.days.length;
+  const step = positions.length;
+  const finished = step >= target.plan.length;
+  v.setPose(poseTransform(pot, user.days.at(-1) || defaultPose(pot)));
+  v.setStem({
+    points: positions.length ? user.shape.points : null,
+    ghost: target.shape.points,
+    ghostDayEnds: target.shape.dayEnds,
+    today: Math.min(doneDays, target.total - 1),
+  });
+  if (!followFramed) {
+    v.frame(target.shape.lengths.at(-1));
+    followFramed = true;
+  }
+
+  const score = positions.length ? matchScore(target.shape, user.shape) : null;
+  $('#follow-score').innerHTML = finished
+    ? `Finished! Final match: <strong>${score} %</strong>`
+    : score == null
+      ? 'Red is where the plant should be next, blue is later.'
+      : `Match so far: <strong>${score} %</strong> after ${doneDays} days.`;
+
+  let start = 0;
+  for (let i = 0; i < Math.min(step, target.plan.length); i++) start += target.plan[i].days;
+  if (finished) {
+    $('#follow-step').textContent = `All ${target.plan.length} steps done.`;
+  } else {
+    const s = target.plan[step];
+    $('#follow-step').textContent =
+      `Step ${step + 1} of ${target.plan.length}: days ${start}–${start + s.days - 1} (${s.days} days). Place the pot and take a picture.`;
+    $('#follow-hint').innerHTML = `Hint: rest it on ${markerSvg(s.bottom, 36)} and turn ${markerSvg(s.window, 36)} to the window.`;
+  }
+  $('#follow-hint-toggle').checked = f.hint;
+  $('#follow-hint').hidden = !f.hint || finished;
+  $('#follow-hint-toggle').closest('label').hidden = finished;
+  $('#follow-camera').hidden = finished;
+  if (finished) cameras.follow?.stop();
+  else if (page === 'follow') cameras.follow?.start();
+
+  positionsList($('#follow-list'), positions, {
+    extra: (p, i) => {
+      const t = target.plan[i];
+      const same = t.bottom === p.bottom && t.window === p.window;
+      return `<span class="lbl">${p.days} days</span><span class="${same ? 'ok' : 'off'}">${same ? '✓ as target' : '✗ differs'}</span>`;
+    },
+    onRemove: (i) => {
+      f.positions.splice(i); // later steps depend on this one
+      save();
+      renderFollow();
+    },
+  });
+}
+
+async function followPicture(canvas) {
+  const { f, target } = currentFollow();
+  const step = f.positions.length;
+  if (step >= target.plan.length) return;
+  const fallback = f.positions.at(-1) || defaultPose(pot);
+  const r = await readPicture(canvas, fallback, $('#follow-camera .cam-note'));
+  if (!r) return;
+  f.positions.push(r.pose);
+  save();
+  renderFollow();
+  toast(`Step ${step + 1} saved`);
+}
+
+// ---------------------------------------------------------------------------
+// Profiles
+// ---------------------------------------------------------------------------
+
+function renderProfiles() {
+  const list = $('#profile-list');
+  list.innerHTML = '';
+  for (const p of store.profiles) {
+    const li = document.createElement('li');
+    const active = p.id === store.active;
+    const t = dayNumber(p.plan.startDate);
+    const nTests = p.tests.collect.positions.length + p.tests.paint.positions.length + p.tests.follow.positions.length;
+    li.className = active ? 'active' : '';
+    li.innerHTML =
+      `<div><strong></strong><div class="hint">${p.plan.pot}, started ${p.plan.startDate} (day ${t}) · ` +
+      `${Object.keys(p.plan.log).length} days logged · ${nTests} test pictures</div></div>`;
+    li.querySelector('strong').textContent = p.name + (active ? ' (in use)' : '');
+    const actions = document.createElement('div');
+    actions.className = 'actions small';
+    if (!active) {
+      const use = document.createElement('button');
+      use.className = 'go';
+      use.textContent = 'Use';
+      use.onclick = () => switchProfile(p.id);
+      actions.appendChild(use);
+    }
+    const rename = document.createElement('button');
+    rename.className = 'secondary';
+    rename.textContent = 'Rename';
+    rename.onclick = () => {
+      const name = prompt('New name', p.name);
+      if (name && name.trim()) {
+        p.name = name.trim().slice(0, 40);
+        save();
+        renderProfiles();
+        renderHeader();
+      }
+    };
+    actions.appendChild(rename);
+    if (store.profiles.length > 1) {
+      const del = document.createElement('button');
+      del.className = 'danger';
+      del.textContent = 'Delete';
+      del.onclick = () => {
+        if (del.dataset.armed) {
+          store.profiles = store.profiles.filter((x) => x.id !== p.id);
+          if (active) switchProfile(store.profiles[0].id);
+          else {
+            save();
+            renderProfiles();
+          }
+        } else {
+          del.dataset.armed = '1';
+          del.textContent = 'Tap again to delete';
+        }
+      };
+      actions.appendChild(del);
+    }
+    li.appendChild(actions);
+    list.appendChild(li);
+  }
+}
+
+async function switchProfile(id) {
+  store.active = id;
+  profile = activeProfile(store);
+  planBanner = null;
+  paintFramed = followFramed = false;
+  await usePot(state().pot);
+  if (!state().plan) regenerate();
+  recompute();
+  save();
+  fillSetupForm();
+  renderHeader();
+  renderProfiles();
+  toast(`Using profile ${profile.name}`);
+}
+
+// ---------------------------------------------------------------------------
+// Pages
+// ---------------------------------------------------------------------------
+
+let toastTimer = null;
+function toast(text) {
+  let el = $('#toast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'toast';
+    el.setAttribute('role', 'status');
+    document.body.appendChild(el);
+  }
+  el.textContent = text;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+async function show(name) {
+  page = PAGES.includes(name) ? name : 'home';
+  document.querySelectorAll('.page').forEach((el) => (el.hidden = el.dataset.page !== page));
+  document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('active', a.dataset.page === page));
+  document.querySelector('.tabs a.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  for (const [key, cam] of Object.entries(cameras)) if (key !== page) cam.stop();
+  renderHeader();
+  if (page === 'home') {
+    renderToday();
+    cameras.home.start();
+  } else if (page === 'plan') {
+    await renderPlanPage();
+  } else if (page === 'collect') {
+    await renderCollect();
+  } else if (page === 'paint') {
+    cameras.paint.start();
+    renderPaint();
+  } else if (page === 'follow') {
+    await renderFollow();
+  } else if (page === 'profiles') {
+    renderProfiles();
+  }
 }
 
 async function usePot(name) {
   pot = await loadPot(name);
-  await viewer.setPotModel(POTS[name].glb);
-}
-
-function regenerate() {
-  state.plan = generatePlan(pot, state.seed, { days: state.days });
-  state.log = {};
 }
 
 async function init() {
-  viewer = new PotViewer($('#viewer'));
-  await usePot(state.pot);
-  if (!state.plan) regenerate();
+  await usePot(state().pot);
+  if (!state().plan) regenerate();
+  recompute();
+  save();
   fillSetupForm();
-  renderAll();
 
-  $('#day-slider').addEventListener('input', (e) => renderViewer(Number(e.target.value)));
-  $('#btn-done').addEventListener('click', () => logToday(expandPlan(state.plan)[today()], 'manual'));
+  const getPot = () => pot;
+  cameras.home = mountCamera($('#home-camera'), { getPot, onPicture: homePicture, shootLabel: 'Take picture' });
+  cameras.collect = mountCamera($('#collect-camera'), { getPot, onPicture: collectPicture, shootLabel: 'Take picture of this position' });
+  cameras.paint = mountCamera($('#paint-camera'), { getPot, onPicture: paintPicture, shootLabel: 'Add this position' });
+  cameras.follow = mountCamera($('#follow-camera'), { getPot, onPicture: followPicture, shootLabel: 'Take picture for this step' });
+
+  // Home
+  $('#btn-done').addEventListener('click', () => {
+    logToday(expandPlan(state().plan)[today()], 'manual');
+    renderToday();
+  });
   $('#btn-other').addEventListener('click', async () => {
-    const res = await choosePose({ title: 'How is the pot placed today?', pose: expandPlan(state.plan)[today()] });
-    if (res) logToday(res, 'manual');
-  });
-  $('#photo-input').addEventListener('change', (e) => {
-    const file = e.target.files[0];
-    e.target.value = '';
-    if (file) checkPhoto(file).catch((err) => ($('#today-status').textContent = `Photo check failed: ${err.message}`));
+    const res = await choosePose({ title: 'How is the pot placed today?', pose: expandPlan(state().plan)[today()] });
+    if (res) {
+      logToday(res, 'manual');
+      renderToday();
+    }
   });
 
+  // Grow plan
+  $('#day-slider').addEventListener('input', (e) => renderPlanViewer(Number(e.target.value)));
   $('#setup-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target;
-    const potChanged = f.pot.value !== state.pot;
-    const daysChanged = Number(f.days.value) !== state.days;
-    state.startDate = f.startDate.value || todayIso();
-    state.days = Number(f.days.value);
-    for (const k of ['maxLengthMm', 'growthRate', 'gravitropism', 'phototropism']) state.growth[k] = Number(f[k].value);
+    const s = state();
+    const potChanged = f.pot.value !== s.pot;
+    const daysChanged = Number(f.days.value) !== s.days;
+    s.startDate = f.startDate.value || todayIso();
+    s.days = Number(f.days.value);
+    for (const k of ['maxLengthMm', 'growthRate', 'gravitropism', 'phototropism']) s.growth[k] = Number(f[k].value);
     if (potChanged) {
-      state.pot = f.pot.value;
-      await usePot(state.pot);
+      s.pot = f.pot.value;
+      await usePot(s.pot);
+      tests().follow.positions = [];
     }
     if (potChanged || daysChanged) regenerate();
-    renderAll();
+    recompute();
+    save();
+    renderHeader();
+    await renderPlanPage();
+    toast('Changes applied');
   });
-  $('#btn-new-shape').addEventListener('click', () => {
-    state.seed = Math.floor(Math.random() * 1e9);
+  $('#btn-new-shape').addEventListener('click', async () => {
+    state().seed = Math.floor(Math.random() * 1e9);
     regenerate();
-    renderAll();
+    recompute();
+    save();
+    await renderPlanPage();
   });
   $('#btn-reset').addEventListener('click', async () => {
-    state = newState(state.pot, state.days);
-    await usePot(state.pot);
+    profile.plan = newPlanState(state().pot, state().days);
     regenerate();
+    recompute();
+    save();
     fillSetupForm();
-    renderAll();
+    renderHeader();
+    await renderPlanPage();
   });
+
+  // Test 1
+  $('#collect-days').addEventListener('change', (e) => {
+    tests().collect.daysPerPosition = Math.max(1, Math.min(14, Number(e.target.value) || 3));
+    save();
+  });
+  $('#collect-done').addEventListener('click', () => {
+    const c = tests().collect;
+    if (!c.positions.length) {
+      toast('Take at least one picture first');
+      return;
+    }
+    c.done = true;
+    save();
+    renderCollect();
+  });
+  $('#collect-clear').addEventListener('click', () => {
+    tests().collect.positions = [];
+    save();
+    renderCollect();
+  });
+  $('#collect-new').addEventListener('click', () => {
+    Object.assign(tests().collect, { positions: [], done: false });
+    save();
+    renderCollect();
+  });
+  $('#collect-back').addEventListener('click', () => {
+    tests().collect.done = false;
+    save();
+    renderCollect();
+  });
+
+  // Test 2
+  $('#paint-clear').addEventListener('click', () => {
+    tests().paint.positions = [];
+    save();
+    renderPaint();
+  });
+
+  // Test 3
+  $('#follow-hint-toggle').addEventListener('change', (e) => {
+    tests().follow.hint = e.target.checked;
+    save();
+    renderFollow();
+  });
+  $('#follow-new').addEventListener('click', () => {
+    Object.assign(tests().follow, { seed: Math.floor(Math.random() * 1e9), positions: [] });
+    followFramed = false;
+    save();
+    renderFollow();
+  });
+  $('#follow-clear').addEventListener('click', () => {
+    tests().follow.positions = [];
+    save();
+    renderFollow();
+  });
+
+  // Profiles
+  $('#profile-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = e.target.name.value.trim();
+    if (!name) return;
+    const p = newProfile(name.slice(0, 40), newPlanState(state().pot, state().days));
+    store.profiles.push(p);
+    e.target.reset();
+    await switchProfile(p.id);
+  });
+
+  window.addEventListener('hashchange', () => show(location.hash.replace(/^#\/?/, '')));
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) Object.values(cameras).forEach((c) => c.stop());
+    else show(page);
+  });
+  await show(location.hash.replace(/^#\/?/, '') || 'home');
 }
 
 init().catch((err) => {
@@ -363,4 +816,10 @@ init().catch((err) => {
 });
 
 // Exposed for debugging in the browser console.
-window.fbp = { get state() { return state; }, get pot() { return pot; }, defaultPose };
+window.fbp = {
+  get state() { return state(); },
+  get store() { return store; },
+  get pot() { return pot; },
+  defaultPose,
+  newTests,
+};
