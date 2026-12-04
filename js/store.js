@@ -1,0 +1,91 @@
+// Profiles, saved in the browser (localStorage). Each profile keeps its own
+// grow plan, its daily log and the rounds of the three test modes.
+
+import { DEFAULT_GROWTH } from './growth.js';
+import { POTS } from './pot.js';
+
+const KEY = 'fbp-profiles-v2';
+const OLD_KEY = 'fbp-grow-plan-v1';
+
+export const todayIso = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+const newSeed = () => Math.floor(Math.random() * 1e9);
+const newId = () => Math.random().toString(36).slice(2, 10);
+
+export function newPlanState(potName = 'dodecahedron', days = 28) {
+  return {
+    pot: potName,
+    startDate: todayIso(),
+    days,
+    seed: newSeed(),
+    plan: null, // filled once the pot is loaded
+    log: {}, // day -> { bottom, window, source }
+    growth: { ...DEFAULT_GROWTH },
+  };
+}
+
+export function newTests() {
+  return {
+    collect: { daysPerPosition: 3, positions: [], done: false },
+    paint: { positions: [] },
+    follow: { seed: newSeed(), days: 21, positions: [], hint: false },
+  };
+}
+
+export function newProfile(name, plan = newPlanState()) {
+  return { id: newId(), name, created: new Date().toISOString(), plan, tests: newTests() };
+}
+
+function fixPlanState(s) {
+  const base = newPlanState();
+  if (!s || !POTS[s.pot]) return base;
+  return { ...base, ...s, growth: { ...DEFAULT_GROWTH, ...s.growth } };
+}
+
+function fixProfile(p) {
+  const t = newTests();
+  return {
+    ...p,
+    plan: fixPlanState(p.plan),
+    tests: {
+      collect: { ...t.collect, ...p.tests?.collect },
+      paint: { ...t.paint, ...p.tests?.paint },
+      follow: { ...t.follow, ...p.tests?.follow },
+    },
+  };
+}
+
+export function loadStore(storage = globalThis.localStorage) {
+  let data = null;
+  try {
+    data = JSON.parse(storage.getItem(KEY));
+  } catch {
+    /* ignore */
+  }
+  if (!data || !Array.isArray(data.profiles) || !data.profiles.length) {
+    // First run of this version: keep the plan of the earlier version, if any.
+    let old = null;
+    try {
+      old = JSON.parse(storage.getItem(OLD_KEY));
+    } catch {
+      /* ignore */
+    }
+    const first = newProfile('Profile 1', old ? fixPlanState(old) : newPlanState());
+    data = { active: first.id, profiles: [first] };
+  }
+  data.profiles = data.profiles.map(fixProfile);
+  if (!data.profiles.some((p) => p.id === data.active)) data.active = data.profiles[0].id;
+  return data;
+}
+
+export function saveStore(data, storage = globalThis.localStorage) {
+  try {
+    storage.setItem(KEY, JSON.stringify(data));
+  } catch {
+    /* private mode: the app still works, it just forgets on reload */
+  }
+}
+
+export const activeProfile = (data) => data.profiles.find((p) => p.id === data.active);

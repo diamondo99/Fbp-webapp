@@ -9,7 +9,8 @@
 //    `cameraPitchDeg`. The resting face is the face whose normal points most
 //    along that down direction.
 
-import { add, scale, dot, cross, normalize, matVec, solve } from './vec.js';
+import { add, sub, scale, dot, cross, normalize, matVec, solve, norm } from './vec.js';
+import { tiltRotation, windowFaces } from './pot.js';
 
 export const DEFAULT_CAMERA_PITCH_DEG = 35;
 
@@ -60,7 +61,7 @@ export function fitRotation(pot, detections) {
   });
   const rms = Math.sqrt(err / rows.length);
   const scalePx = (Math.hypot(...A) + Math.hypot(...B)) / 2; // pixels per mm
-  return { R: [r1, r2, r3], rmsPx: rms, pxPerMm: scalePx, markers: usable.map((d) => d.id) };
+  return { R: [r1, r2, r3], a, b, rmsPx: rms, pxPerMm: scalePx, markers: usable.map((d) => d.id) };
 }
 
 /**
@@ -88,5 +89,78 @@ export function restingFace(pot, detections, cameraPitchDeg = DEFAULT_CAMERA_PIT
     openingDown: openingScore > (best ? best.score : -1),
     ranking,
     fit,
+  };
+}
+
+const centerOf = (d) => ({
+  x: d.corners.reduce((s, c) => s + c.x, 0) / d.corners.length,
+  y: d.corners.reduce((s, c) => s + c.y, 0) / d.corners.length,
+});
+
+/**
+ * Point on the table (pot frame, mm) seen at image point (u, v).
+ * The affine camera gives two equations; the table plane (the plane of the
+ * face the pot rests on) gives the third.
+ */
+export function imageToTable(pot, fit, bottom, u, v) {
+  const f = pot.byId.get(bottom);
+  const A = [fit.a.slice(0, 3), fit.b.slice(0, 3), f.normal];
+  const rhs = [u - fit.a[3], v - fit.b[3], dot(f.normal, f.center)];
+  return solve(A, rhs);
+}
+
+/**
+ * Which face points to the window, from the window markers in the photo.
+ *
+ * Markers 101 and 102 lie on the paper along the window's edge nearest the
+ * pot. Their centres are put on the table plane; the window direction is
+ * from the pot, square to the line through them. With one marker the
+ * direction is simply towards that marker (less exact).
+ *
+ * Returns { window, angleDeg, markers, direction } or { window: null, reason }.
+ * `angleDeg` is how far the chosen face is from pointing straight at the window.
+ */
+export function windowFromPhoto(pot, fit, bottom, detections, windowIds = [101, 102]) {
+  const seen = windowIds
+    .map((id) => detections.find((d) => d.id === id))
+    .filter(Boolean);
+  if (!fit || bottom == null) return { window: null, reason: 'pot' };
+  if (!seen.length) return { window: null, reason: 'Window markers not found.' };
+  const n = pot.byId.get(bottom).normal;
+  const onPlane = (p) => sub(p, scale(n, dot(n, p) - dot(n, pot.byId.get(bottom).center)));
+  const potFoot = onPlane(pot.solidCenter);
+  const pts = seen.map((d) => {
+    const c = centerOf(d);
+    return imageToTable(pot, fit, bottom, c.x, c.y);
+  });
+  let dir;
+  if (pts.length >= 2) {
+    const edge = normalize(sub(pts[1], pts[0]));
+    const toFirst = sub(pts[0], potFoot);
+    dir = sub(toFirst, scale(edge, dot(toFirst, edge))); // perpendicular from the pot to the edge
+  } else {
+    dir = sub(pts[0], potFoot);
+  }
+  dir = sub(dir, scale(n, dot(dir, n)));
+  if (norm(dir) < 1e-6) return { window: null, reason: 'Window markers too close to the pot.' };
+  dir = normalize(dir);
+
+  // Compare in the world frame after tilting the pot onto its bottom face.
+  const R = tiltRotation(pot, bottom);
+  const horiz = (v) => {
+    const w = matVec(R, v);
+    return normalize([w[0], w[1], 0]);
+  };
+  const want = horiz(dir);
+  let best = null;
+  for (const id of windowFaces(pot, bottom)) {
+    const score = dot(horiz(pot.byId.get(id).normal), want);
+    if (!best || score > best.score) best = { id, score };
+  }
+  return {
+    window: best.id,
+    angleDeg: (Math.acos(Math.max(-1, Math.min(1, best.score))) * 180) / Math.PI,
+    markers: seen.map((d) => d.id),
+    direction: dir,
   };
 }

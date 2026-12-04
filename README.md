@@ -20,7 +20,27 @@ The app:
    works out which face is on the table.
 
 Everything runs in the browser, so it can be hosted for free on GitHub Pages.
-The plan is saved on the phone (browser storage).
+Data is saved on the phone (browser storage), per profile.
+
+## Pages
+
+| Page | What it is for |
+|------|----------------|
+| **Home** | The project name (markers 0–10), the date and the day of the grow plan. A live camera box: the app checks the markers while you aim and warns when too few can be read. A good picture logs today's position and opens the grow plan. |
+| **Grow plan** | The 3D view (plant, target line from red `#E82F17` today to dark blue `#0B054D` further away, the window), the day slider, the plan steps and Setup. |
+| **Test 1 · Collect** | Take any number of pictures; each position counts as 3 days (changeable). The plant is only shown after *Done*. |
+| **Test 2 · Paint** | Each picture adds a position with a days slider; the plant updates live. |
+| **Test 3 · Follow** | A target shape is given; take a picture per step to try to follow it. Shows a match score and an optional hint. |
+| **Profile** | Several profiles, each with its own plan, log and test rounds. |
+
+## Demo setup: the window
+
+Put the mockup window on a sheet of paper, with ArUco markers **101 and 102**
+(4×4 dictionary, the `ARUCO_4X4_1000_ID101/102.svg` files) on the paper along
+the window's edge nearest the pot. Keep the pot and both window markers in the
+picture. The app works out the direction from the pot to that edge and picks
+the pot face that points most towards it. With one window marker it gives a
+rough guess; with none it asks you to pick the window face.
 
 ## Run it locally
 
@@ -61,10 +81,14 @@ This needs Node 18 or later. The photo tests also need Python 3 with Pillow
 | `js/pot.js` | Reads `assets/pots/*_aruco_corners.json`: face normals, the opening, and how the pot sits for a pose (face on the table + face towards the window). |
 | `js/growth.js` | Stem simulation: logistic growth in length, with the tip turning up (gravitropism) and towards the window (phototropism). Stem already grown stays fixed to the pot. |
 | `js/planner.js` | Generates plans (seeded random, so a shape can be reproduced), merges the plan with the daily log, and computes the target shape. |
-| `js/aruco.js` | Draws markers as SVG and finds them in photos (DICT_4X4_50, using js-aruco2). |
-| `js/orientation.js` | Fits the pot's rotation to the markers found and picks the face on the table. |
+| `js/aruco.js` | Draws markers as SVG and finds them in photos (pot ids 0–18 and window ids 101/102, using js-aruco2). |
+| `js/orientation.js` | Fits the pot's rotation to the markers found, picks the face on the table, and the face towards the window from markers 101/102. |
+| `js/photo.js` | Checks a live frame or a picture: enough markers or a warning, and the pose. |
+| `js/camera.js` | The live camera box. |
+| `js/modes.js` | The three test modes (no user interface). |
+| `js/store.js` | Profiles in browser storage. |
 | `js/viewer.js` | three.js view of the pot and the stem. |
-| `js/app.js` | The user interface. |
+| `js/app.js` | The pages and the user interface. |
 | `assets/pots/` | The pot models and marker positions, copied from the design folder. |
 | `tools/blender/` | The Blender scripts that made the models and JSON files. |
 | `data/test_results.csv` | The October 2026 light experiment (groups a–e = 100, 80, 60, 40, 20 % LED light). Not used by the app yet. |
@@ -82,9 +106,10 @@ This needs Node 18 or later. The photo tests also need Python 3 with Pillow
 - **The window** is in one fixed direction. The pot's turn towards it is set
   by "face towards the window", which the user picks from the faces that
   point roughly sideways.
-- **Photos.** The photo must show at least two markers. The app assumes the
-  photo is upright and taken from somewhat above (about 35° down). It cannot
-  tell which side faces the window, so the user confirms that.
+- **Photos.** The photo must show at least two pot markers. The app assumes the
+  photo is upright and taken from somewhat above (about 35° down). The window
+  side comes from markers 101/102 (see *Demo setup*); without them the user
+  confirms it.
 - **Plant shape from photos** is not built yet. Photos only give the pot
   position for now.
 
