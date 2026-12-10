@@ -1,5 +1,6 @@
 // Reading a pot position from a picture: which face is on the table (pot
-// markers) and which face is turned to the window (window markers 101/102).
+// markers) and which face is turned to the paper markers 101/102 (on the A4
+// sheet under the pot, or at the window in window mode).
 
 import { detectMarkers, WINDOW_IDS, PASSES, LIVE_PASSES } from './aruco.js';
 import { restingFace, windowFromPhoto } from './orientation.js';
@@ -36,9 +37,9 @@ export function assess(pot, detections) {
       ? `Only ${potIds.length} pot marker readable. Get at least ${MIN_POT_MARKERS} in view to know the pot's position.`
       : 'No pot markers readable. Move closer, add light, or hold steady.';
   } else if (!winIds.length) {
-    message = `Pot: ${potIds.length} markers ✓. Window markers 101/102 not in view, so the window side is unknown.`;
+    message = `Pot: ${potIds.length} markers ✓. Paper markers 101/102 not in view, so the pot's turn is unknown.`;
   } else {
-    message = `Pot: ${potIds.length} markers ✓ · Window: ${winIds.length}/2 ✓`;
+    message = `Pot: ${potIds.length} markers ✓ · Paper: ${winIds.length}/2 ✓`;
   }
   return { level, potIds, winIds, message };
 }
@@ -81,8 +82,8 @@ export function analyzePicture(pot, source, fallback) {
     const sure = rest.margin > 0.25 && rest.confidence > 0.8;
     if (!sure) notes.push('The angle of the picture makes the face on the table a bit uncertain.');
     if (rest.fit.rmsPx > 40) notes.push('The markers do not line up well; the pot position may be off.');
-    if (win.window == null) notes.push('The window markers were not found, so please check the face towards the window.');
-    else if (win.markers.length < 2) notes.push('Only one window marker was found, so the window side is a rough estimate.');
+    if (win.window == null) notes.push('The paper markers were not found, so please check the face towards the markers.');
+    else if (win.markers.length < 2) notes.push('Only one paper marker was found, so the pot\'s turn is a rough estimate.');
   } else {
     quality.level = 'bad';
   }

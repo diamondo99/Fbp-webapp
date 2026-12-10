@@ -4,7 +4,7 @@
 //  1. it gets longer, following a logistic curve for total length
 //     dL/dt = r * L * (1 - L / K)
 //  2. only the growing tip changes direction: it turns towards "up"
-//     (gravitropism) and towards the window light (phototropism), each with
+//     (gravitropism) and towards the light (phototropism), each with
 //     the classic sine law  d(dir)/dt = k * (target - (target . dir) dir).
 //  3. the part already grown stays fixed relative to the pot, so it turns
 //     along with the pot when the pot is put on another face.
@@ -21,12 +21,17 @@ export const DEFAULT_GROWTH = {
   growthRate: 0.25, // r, per day
   gravitropism: 1.5, // per day: a tilted tip turns most of the way up in ~1 day
   phototropism: 0.5, // per day: weaker pull towards the window
-  lightElevationDeg: 20, // window light comes slightly from above
+  lightElevationDeg: 20, // window light comes slightly from above (window mode only)
+  light: 'overhead', // 'overhead' = lamp straight above the pot, 'window' = side light
   stepsPerDay: 8,
 };
 
-/** Unit vector of the incoming window light, pointing from the plant towards the window. */
+/**
+ * Unit vector pointing from the plant towards the light: straight up for the
+ * overhead lamp, towards the window (a bit upwards) in window mode.
+ */
 export function lightDirection(params, windowDir = [1, 0, 0]) {
+  if (params.light !== 'window') return UP;
   const e = (params.lightElevationDeg * Math.PI) / 180;
   return normalize(add(scale(normalize(windowDir), Math.cos(e)), scale(UP, Math.sin(e))));
 }

@@ -34,8 +34,48 @@ export function newTests() {
   };
 }
 
+export function newSettings() {
+  return {
+    watering: false, // ask when the plant was last watered before the camera opens
+  };
+}
+
+export function newWatering() {
+  return {
+    last: null, // date (YYYY-MM-DD) the plant was last watered
+    checkedOn: null, // date the user last filled this in
+    afterPicture: false, // "I will water after taking the picture" (for checkedOn)
+  };
+}
+
 export function newProfile(name, plan = newPlanState()) {
-  return { id: newId(), name, created: new Date().toISOString(), plan, tests: newTests() };
+  return {
+    id: newId(),
+    name,
+    created: new Date().toISOString(),
+    plan,
+    tests: newTests(),
+    settings: newSettings(),
+    watering: newWatering(),
+    journal: [], // pictures from the home page: { id, date, time, day, pose, notes, watered, photo }
+  };
+}
+
+/** Is the watering filled in for today? */
+export function wateringReady(w, today = todayIso()) {
+  return !!w && w.checkedOn === today && (w.afterPicture || !!w.last);
+}
+
+/** Journal entries grouped by date, newest first: [{ date, entries }]. */
+export function journalDays(journal) {
+  const map = new Map();
+  for (const e of journal || []) {
+    if (!map.has(e.date)) map.set(e.date, []);
+    map.get(e.date).push(e);
+  }
+  return [...map.entries()]
+    .sort((a, b) => (a[0] < b[0] ? 1 : -1))
+    .map(([date, entries]) => ({ date, entries: entries.sort((a, b) => (a.time < b.time ? -1 : 1)) }));
 }
 
 function fixPlanState(s) {
@@ -48,6 +88,9 @@ function fixProfile(p) {
   const t = newTests();
   return {
     ...p,
+    settings: { ...newSettings(), ...p.settings },
+    watering: { ...newWatering(), ...p.watering },
+    journal: Array.isArray(p.journal) ? p.journal : [],
     plan: fixPlanState(p.plan),
     tests: {
       collect: { ...t.collect, ...p.tests?.collect },

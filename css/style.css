@@ -35,6 +35,8 @@
   }
 }
 * { box-sizing: border-box; }
+/* Elements with their own display (flex, grid) must still hide. */
+[hidden] { display: none !important; }
 html, body { margin: 0; background: var(--bg); color: var(--text); }
 body {
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -87,6 +89,7 @@ canvas.viewer { display: block; width: 100%; aspect-ratio: 1 / 1; touch-action: 
 .swatch.plant { background: #3f8f3a; }
 .swatch.line { background: linear-gradient(90deg, var(--line-near), var(--line-far)); height: 3px; }
 .swatch.window { background: #bfe3ff; height: 12px; }
+.swatch.lamp { background: radial-gradient(circle, #fff4c2 30%, #f2c94c); width: 12px; height: 12px; border-radius: 50%; }
 .score { font-size: 1rem; }
 .hint { font-size: 0.8rem; color: var(--muted); margin: 8px 0 0; }
 .status { font-size: 0.9rem; color: var(--muted); margin: 8px 0 0; }
@@ -214,3 +217,42 @@ dialog::backdrop { background: rgb(0 0 0 / 0.45); }
   opacity: 0; transition: opacity 0.2s, transform 0.2s; pointer-events: none; z-index: 10;
 }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+.cam-msg.warn { color: #ffd27a; font-weight: 600; }
+
+/* Watering --------------------------------------------------------------- */
+.water-row { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+.water-row label { margin-top: 0; flex: 1; min-width: 10em; }
+#watering-card.need { border-color: var(--warn); }
+
+/* Other grow plans ------------------------------------------------------- */
+.alts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.alt { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border); border-radius: 10px; padding: 6px; }
+.mini-viewer { display: block; width: 100%; aspect-ratio: 1 / 1; border-radius: 8px; background: color-mix(in srgb, var(--bg) 60%, transparent); }
+.alt-info { margin: 0; font-size: 0.75rem; color: var(--muted); display: flex; align-items: center; gap: 4px; flex-wrap: wrap; min-height: 2.2em; }
+.alt-use { justify-content: center; font-size: 0.85rem; padding: 8px; }
+
+/* Notes and diary -------------------------------------------------------- */
+#notes-photo { width: 100%; border-radius: 8px; display: block; }
+textarea {
+  font: inherit; color: var(--text); background: var(--bg); width: 100%;
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; resize: vertical;
+}
+.cal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cal-head button { min-height: 36px; padding: 4px 14px; }
+.calendar { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin-top: 8px; text-align: center; }
+.calendar .dow { font-size: 0.7rem; color: var(--muted); font-weight: 600; }
+.calendar button {
+  min-height: 38px; padding: 0; justify-content: center; flex-direction: column; gap: 0; font-weight: 500;
+  background: transparent; border-color: transparent; position: relative;
+}
+.calendar button.today { border-color: var(--border); }
+.calendar button.has { background: color-mix(in srgb, var(--accent) 16%, transparent); font-weight: 700; }
+.calendar button.has::after { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+.calendar button[aria-pressed="true"] { border-color: var(--accent); }
+.calendar button:disabled { opacity: 0.45; }
+.diary-entry { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 10px; }
+.diary-entry img { width: 100%; border-radius: 8px; display: block; margin-top: 6px; }
+.diary-entry .notes { white-space: pre-wrap; margin: 6px 0 0; }
+.diary-entry .meta { font-size: 0.8rem; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.small-btn { min-height: 32px !important; padding: 4px 10px !important; font-size: 0.8rem !important; margin-left: 6px; }

@@ -4,14 +4,17 @@
 import { loadPot, POTS, allowedBottoms, windowFaces, poseTransform, defaultPose } from './pot.js';
 import {
   generatePlan, totalDays, expandPlan, effectiveDays, deviations, targetShape,
-  compressDays, dayNumber, stepAt,
+  compressDays, dayNumber, stepAt, alternativePlan,
 } from './planner.js';
 import { markerSvg } from './aruco.js';
 import { PotViewer } from './viewer.js';
 import { mountCamera } from './camera.js';
 import { analyzePicture, drawPreview } from './photo.js';
 import { simulatePositions, followTarget, followPositions, matchScore } from './modes.js';
-import { loadStore, saveStore, activeProfile, newProfile, newPlanState, newTests, todayIso } from './store.js';
+import {
+  loadStore, saveStore, activeProfile, newProfile, newPlanState, newTests, todayIso, wateringReady, journalDays,
+} from './store.js';
+import { putPhoto, getPhoto, shrink } from './photos.js';
 
 const $ = (sel) => document.querySelector(sel);
 const PAGES = ['home', 'plan', 'collect', 'paint', 'follow', 'profiles'];
@@ -34,6 +37,10 @@ const today = () => dayNumber(state().startDate);
 const clampDay = (d) => Math.max(0, Math.min(totalDays(state().plan) - 1, d));
 const tick = () => new Promise((r) => setTimeout(r, 30));
 const windowDistance = () => Math.max(320, state().growth.maxLengthMm + 80);
+const windowMode = () => state().growth.light === 'window';
+/** Short label of the face that is turned to the paper markers (or the window). */
+const sideWord = () => (windowMode() ? 'window' : 'markers');
+const sideText = () => (windowMode() ? 'the window' : 'the paper markers');
 
 // ---------------------------------------------------------------------------
 // Small render helpers
@@ -42,7 +49,7 @@ const windowDistance = () => Math.max(320, state().growth.maxLengthMm + 80);
 function poseHtml(pose, size = 36) {
   return (
     `<span class="pair"><span><span class="lbl">table</span>${markerSvg(pose.bottom, size)}</span>` +
-    `<span><span class="lbl">window</span>${markerSvg(pose.window, size)}</span></span>`
+    `<span><span class="lbl">${sideWord()}</span>${markerSvg(pose.window, size)}</span></span>`
   );
 }
 
@@ -58,9 +65,9 @@ function renderHeader() {
   $('#profile-name').textContent = profile.name;
 }
 
-async function getViewer(key, canvasSel) {
+async function getViewer(key, canvasSel, options) {
   if (!viewers[key]) {
-    const v = new PotViewer($(canvasSel));
+    const v = new PotViewer($(canvasSel), options);
     viewers[key] = v;
     v.potName = null;
   }
@@ -70,6 +77,7 @@ async function getViewer(key, canvasSel) {
     await v.setPotModel(POTS[state().pot].glb);
   }
   v.setWindowDistance(windowDistance());
+  v.setLightMode(state().growth.light);
   return v;
 }
 
@@ -95,6 +103,7 @@ function choosePose({ title, pose, days, showDays, photo }) {
   const dialog = $('#pose-dialog');
   $('#pose-title').textContent = title;
   $('#days-row').hidden = !showDays;
+  $('#side-heading').textContent = `Face towards ${sideText()}`;
   $('#pose-days').value = days || 1;
   $('#photo-result').hidden = !photo;
   $('#pose-cancel').textContent = photo ? 'Retake' : 'Cancel';
@@ -108,9 +117,9 @@ function choosePose({ title, pose, days, showDays, photo }) {
       level === 'bad'
         ? `⚠ Not enough of the ArUco markers could be read to check the position of the pot. ${photo.res.quality.message} Retake the picture, or pick the faces yourself below.`
         : level === 'partial'
-          ? '⚠ The window markers (101 and 102) could not be read, so the face towards the window is a guess. Check it below.'
+          ? `⚠ The paper markers (101 and 102) could not be read, so the face towards ${sideText()} is a guess. Check it below.`
           : '';
-    $('#photo-text').textContent = photo.res.notes.filter((n) => !/window markers were not found/.test(n)).join(' ');
+    $('#photo-text').textContent = photo.res.notes.filter((n) => !/paper markers were not found/.test(n)).join(' ');
   }
   let current = { ...pose };
   const bottoms = allowedBottoms(pot, -1); // the user may do anything; the plan only proposes safe ones
@@ -183,7 +192,7 @@ function renderToday() {
   const step = stepAt(state().plan, t);
   const daysLeft = step.start + state().plan[step.index].days - t;
   title.textContent = `Today, day ${t}`;
-  instr.innerHTML = `Rest the pot on ${markerSvg(planned.bottom, 44)} and turn ${markerSvg(planned.window, 44)} towards the window.`;
+  instr.innerHTML = `Rest the pot on ${markerSvg(planned.bottom, 44)} and turn ${markerSvg(planned.window, 44)} towards ${sideText()}.`;
   const logged = state().log[t];
   if (logged) {
     const same = logged.bottom === planned.bottom && logged.window === planned.window;
@@ -207,13 +216,161 @@ async function homePicture(canvas) {
   const planned = expandPlan(state().plan)[clampDay(t)];
   const r = await readPicture(canvas, planned, $('#home-status'));
   if (!r) return;
-  if (t < 0 || t >= totalDays(state().plan)) {
-    $('#home-status').textContent = 'The grow plan is not running today, so the picture was not logged.';
+  const running = t >= 0 && t < totalDays(state().plan);
+  if (running) logToday(r.pose, 'photo');
+  cameras.home?.stop();
+  await addJournalEntry(canvas, r.pose, t);
+  if (!running) {
+    $('#home-status').textContent = 'The grow plan is not running today, so the position was not logged (the picture and notes are in the diary).';
     return;
   }
-  logToday(r.pose, 'photo');
   planBanner = { pose: r.pose, planned, notes: r.res.notes, auto: r.res.quality.level === 'ok' };
   location.hash = '#/plan';
+}
+
+/** After a picture: ask for notes, then keep picture + notes in the diary. */
+async function addJournalEntry(canvas, pose, day) {
+  const photo = shrink(canvas);
+  const w = profile.watering;
+  const askWater = profile.settings.watering && w.afterPicture;
+  const dialog = $('#notes-dialog');
+  $('#notes-photo').src = photo;
+  $('#notes-pose').innerHTML = `Position: ${poseHtml(pose, 30)}`;
+  $('#notes-text').value = '';
+  $('#notes-water-row').hidden = !askWater;
+  $('#notes-watered').checked = askWater;
+  dialog.showModal();
+  await new Promise((resolve) => dialog.addEventListener('close', resolve, { once: true }));
+  const watered = askWater && $('#notes-watered').checked;
+  if (watered) Object.assign(w, { last: todayIso(), afterPicture: false, checkedOn: todayIso() });
+  const now = new Date();
+  const entry = {
+    id: Math.random().toString(36).slice(2, 10),
+    date: todayIso(),
+    time: now.toTimeString().slice(0, 5),
+    day,
+    pose: { bottom: pose.bottom, window: pose.window },
+    notes: $('#notes-text').value.trim(),
+    watered: watered || w.last === todayIso(),
+    photo: `${profile.id}-${now.getTime()}`,
+  };
+  await putPhoto(entry.photo, photo);
+  profile.journal.push(entry);
+  save();
+  renderWatering();
+  toast('Picture and notes saved in the diary');
+}
+
+// ---------------------------------------------------------------------------
+// Watering recorder (optional, see Settings)
+// ---------------------------------------------------------------------------
+
+function wateringBlock() {
+  if (!profile.settings.watering || wateringReady(profile.watering)) return null;
+  return 'Fill in when the plant was last watered (above) before taking a picture, or tick that you will water after the picture.';
+}
+
+function fmtDate(iso) {
+  return new Date(`${iso}T12:00:00`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+}
+
+function renderWatering() {
+  const on = profile.settings.watering;
+  const card = $('#watering-card');
+  card.hidden = !on;
+  if (!on) return;
+  const w = profile.watering;
+  const ready = wateringReady(w);
+  card.classList.toggle('need', !ready);
+  $('#water-date').value = w.last || '';
+  $('#water-date').max = todayIso();
+  $('#water-after').checked = w.checkedOn === todayIso() && w.afterPicture;
+  const status = $('#water-status');
+  status.className = ready ? 'status' : 'status warn';
+  if (!ready) {
+    status.innerHTML = w.last
+      ? `Last filled in: watered on ${fmtDate(w.last)}. Confirm or change it for today. <button type="button" id="water-same" class="secondary small-btn">Still correct</button>`
+      : '⚠ Not filled in yet. The camera stays closed until it is.';
+    $('#water-same')?.addEventListener('click', () => {
+      w.checkedOn = todayIso();
+      save();
+      renderWatering();
+    });
+  } else if (w.afterPicture) {
+    status.textContent = 'You will water after the picture. ✓';
+  } else {
+    const days = dayNumber(w.last);
+    status.textContent = `Watered ${days === 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`}. ✓`;
+  }
+  if (ready) cameras.home?.clearBlocked();
+}
+
+// ---------------------------------------------------------------------------
+// Picture diary (profile page)
+// ---------------------------------------------------------------------------
+
+let calMonth = null; // first day of the month shown
+let diaryDate = null;
+
+function renderDiary() {
+  const days = journalDays(profile.journal);
+  const withPics = new Set(days.map((d) => d.date));
+  if (!calMonth) {
+    const last = days[0]?.date || todayIso();
+    calMonth = new Date(`${last.slice(0, 7)}-01T12:00:00`);
+  }
+  const y = calMonth.getFullYear();
+  const m = calMonth.getMonth();
+  $('#cal-title').textContent = calMonth.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+  const cal = $('#calendar');
+  cal.innerHTML = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map((d) => `<span class="dow">${d}</span>`).join('');
+  const offset = (new Date(y, m, 1).getDay() + 6) % 7;
+  for (let i = 0; i < offset; i++) cal.appendChild(document.createElement('span'));
+  const nDays = new Date(y, m + 1, 0).getDate();
+  for (let d = 1; d <= nDays; d++) {
+    const iso = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = d;
+    b.className = `${withPics.has(iso) ? 'has' : ''} ${iso === todayIso() ? 'today' : ''}`;
+    b.disabled = !withPics.has(iso);
+    b.setAttribute('aria-pressed', String(iso === diaryDate));
+    b.setAttribute('aria-label', `${iso}${withPics.has(iso) ? ', has pictures' : ''}`);
+    b.onclick = () => {
+      diaryDate = iso;
+      renderDiary();
+    };
+    cal.appendChild(b);
+  }
+  renderDiaryDay(days);
+}
+
+async function renderDiaryDay(days) {
+  const el = $('#diary-day');
+  const day = days.find((d) => d.date === diaryDate);
+  if (!day) {
+    el.innerHTML = days.length
+      ? `<p class="hint">${days.length} day${days.length === 1 ? '' : 's'} with pictures. Tap a marked day.</p>`
+      : '<p class="hint">No pictures yet. Pictures taken on the Home page appear here with their notes.</p>';
+    return;
+  }
+  el.innerHTML = `<h3>${fmtDate(day.date)}</h3>`;
+  for (const e of day.entries) {
+    const div = document.createElement('div');
+    div.className = 'diary-entry';
+    div.innerHTML =
+      `<div class="meta"><strong>${e.time}</strong>${e.day >= 0 ? ` · day ${e.day}` : ''} · ${poseHtml(e.pose, 24)}` +
+      `${e.watered ? ' · 💧 watered' : ''}</div><p class="notes"></p><img alt="Picture of ${e.date} ${e.time}" hidden>`;
+    div.querySelector('.notes').textContent = e.notes || 'No notes.';
+    el.appendChild(div);
+    getPhoto(e.photo).then((src) => {
+      const img = div.querySelector('img');
+      if (src) {
+        img.src = src;
+        img.hidden = false;
+      }
+    });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -231,7 +388,8 @@ function renderPlanViewer(day) {
   $('#day-out').textContent = d;
   const pose = effectiveDays(state().plan, state().log)[d];
   v.setPose(poseTransform(pot, pose));
-  v.setStem({ points: shape.points, upto: shape.dayEnds[d], ghost: shape.points, ghostDayEnds: shape.dayEnds, today: clampDay(today()) });
+  // Bright red: what grows the day after today (just past today's plant).
+  v.setStem({ points: shape.points, upto: shape.dayEnds[d], ghost: shape.points, ghostDayEnds: shape.dayEnds, today: clampDay(today()) + 1 });
 }
 
 function renderBanner() {
@@ -283,13 +441,63 @@ function renderPlanList() {
     li.innerHTML =
       `<span class="days">Day ${start}${end > start ? `–${end}` : ''}</span>` +
       `<span><span class="lbl">table</span>${markerSvg(step.bottom, 36)}</span>` +
-      `<span><span class="lbl">window</span>${markerSvg(step.window, 36)}</span>` +
+      `<span><span class="lbl">${sideWord()}</span>${markerSvg(step.window, 36)}</span>` +
       tag;
     const stepStart = start;
     li.addEventListener('click', () => editStep(i, stepStart));
     list.appendChild(li);
     start = end + 1;
   });
+}
+
+// Two other plans from today on, each in a small 3D view.
+function altStart() {
+  const t = today();
+  // Keep the first upright days: the sprout has to grow out of the pot first.
+  const upright = state().plan[0]?.days || 0;
+  return Math.max(0, upright, state().log[t] ? t + 1 : t);
+}
+
+function alternatives() {
+  const s = state();
+  if (!s.altSeeds) s.altSeeds = [Math.floor(Math.random() * 1e9), Math.floor(Math.random() * 1e9)];
+  const from = altStart();
+  return s.altSeeds.map((seed) => {
+    const plan = alternativePlan(pot, s.plan, from, seed);
+    return { plan, from, shape: targetShape(pot, plan, s.log, s.growth) };
+  });
+}
+
+async function renderAlternatives() {
+  const n = totalDays(state().plan);
+  const card = $('#alt-card');
+  card.hidden = altStart() >= n;
+  if (card.hidden) return;
+  const alts = alternatives();
+  const t = clampDay(today());
+  for (let i = 0; i < alts.length; i++) {
+    const { plan, from, shape: s } = alts[i];
+    const v = await getViewer(`alt${i}`, `#alt-viewer-${i}`, { mini: true });
+    const days = effectiveDays(plan, state().log);
+    v.setPose(poseTransform(pot, days[t]));
+    v.setStem({ points: s.points, upto: s.dayEnds[t], ghost: s.points, ghostDayEnds: s.dayEnds, today: t + 1 });
+    v.frameClose(s.lengths.at(-1));
+    const first = expandPlan(plan)[from];
+    const box = card.querySelector(`.alt[data-alt="${i}"]`);
+    box.querySelector('.alt-info').innerHTML =
+      `From day ${from}: ${markerSvg(first.bottom, 22)} on the table, ${markerSvg(first.window, 22)} to ${sideWord()}`;
+    box.querySelector('.alt-use').onclick = async () => {
+      state().plan = plan;
+      state().days = totalDays(plan);
+      state().altSeeds = null;
+      recompute();
+      save();
+      renderHeader();
+      await renderPlanPage(true);
+      $('#viewer').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      toast('Changed to the other plan');
+    };
+  }
 }
 
 async function renderPlanPage(keepDay = false) {
@@ -302,6 +510,7 @@ async function renderPlanPage(keepDay = false) {
   if (!keepDay) v.frame(shape.lengths[shape.lengths.length - 1]);
   renderBanner();
   renderPlanList();
+  await renderAlternatives();
 }
 
 async function editStep(index, start) {
@@ -333,6 +542,12 @@ function fillSetupForm() {
 function regenerate() {
   state().plan = generatePlan(pot, state().seed, { days: state().days });
   state().log = {};
+  state().altSeeds = null;
+}
+
+function fillSettings() {
+  $('#set-light').value = windowMode() ? 'window' : 'overhead';
+  $('#set-watering').checked = profile.settings.watering;
 }
 
 // ---------------------------------------------------------------------------
@@ -506,7 +721,7 @@ async function renderFollow() {
     const s = target.plan[step];
     $('#follow-step').textContent =
       `Step ${step + 1} of ${target.plan.length}: days ${start}–${start + s.days - 1} (${s.days} days). Place the pot and take a picture.`;
-    $('#follow-hint').innerHTML = `Hint: rest it on ${markerSvg(s.bottom, 36)} and turn ${markerSvg(s.window, 36)} to the window.`;
+    $('#follow-hint').innerHTML = `Hint: rest it on ${markerSvg(s.bottom, 36)} and turn ${markerSvg(s.window, 36)} to ${sideText()}.`;
   }
   $('#follow-hint-toggle').checked = f.hint;
   $('#follow-hint').hidden = !f.hint || finished;
@@ -556,7 +771,7 @@ function renderProfiles() {
     li.className = active ? 'active' : '';
     li.innerHTML =
       `<div><strong></strong><div class="hint">${p.plan.pot}, started ${p.plan.startDate} (day ${t}) · ` +
-      `${Object.keys(p.plan.log).length} days logged · ${nTests} test pictures</div></div>`;
+      `${Object.keys(p.plan.log).length} days logged · ${nTests} test pictures · ${p.journal.length} diary pictures</div></div>`;
     li.querySelector('strong').textContent = p.name + (active ? ' (in use)' : '');
     const actions = document.createElement('div');
     actions.className = 'actions small';
@@ -614,8 +829,11 @@ async function switchProfile(id) {
   recompute();
   save();
   fillSetupForm();
+  fillSettings();
   renderHeader();
   renderProfiles();
+  calMonth = diaryDate = null;
+  renderDiary();
   toast(`Using profile ${profile.name}`);
 }
 
@@ -646,6 +864,7 @@ async function show(name) {
   for (const [key, cam] of Object.entries(cameras)) if (key !== page) cam.stop();
   renderHeader();
   if (page === 'home') {
+    renderWatering();
     renderToday();
   } else if (page === 'plan') {
     await renderPlanPage();
@@ -657,6 +876,7 @@ async function show(name) {
     await renderFollow();
   } else if (page === 'profiles') {
     renderProfiles();
+    renderDiary();
   }
 }
 
@@ -670,9 +890,10 @@ async function init() {
   recompute();
   save();
   fillSetupForm();
+  fillSettings();
 
   const getPot = () => pot;
-  cameras.home = mountCamera($('#home-camera'), { getPot, onPicture: homePicture, shootLabel: 'Take picture' });
+  cameras.home = mountCamera($('#home-camera'), { getPot, onPicture: homePicture, shootLabel: 'Take picture', blocked: wateringBlock });
   cameras.collect = mountCamera($('#collect-camera'), { getPot, onPicture: collectPicture, shootLabel: 'Take picture of this position' });
   cameras.paint = mountCamera($('#paint-camera'), { getPot, onPicture: paintPicture, shootLabel: 'Add this position' });
   cameras.follow = mountCamera($('#follow-camera'), { getPot, onPicture: followPicture, shootLabel: 'Take picture for this step' });
@@ -688,6 +909,49 @@ async function init() {
       logToday(res, 'manual');
       renderToday();
     }
+  });
+
+  // Watering
+  const w = () => profile.watering;
+  $('#water-date').addEventListener('change', (e) => {
+    Object.assign(w(), { last: e.target.value || null, checkedOn: todayIso(), afterPicture: false });
+    save();
+    renderWatering();
+  });
+  $('#water-today').addEventListener('click', () => {
+    Object.assign(w(), { last: todayIso(), checkedOn: todayIso(), afterPicture: false });
+    save();
+    renderWatering();
+    toast('Watering saved');
+  });
+  $('#water-after').addEventListener('change', (e) => {
+    Object.assign(w(), { afterPicture: e.target.checked, checkedOn: todayIso() });
+    save();
+    renderWatering();
+  });
+
+  // Settings
+  $('#set-light').addEventListener('change', async (e) => {
+    state().growth.light = e.target.value;
+    recompute();
+    save();
+    await renderPlanPage();
+    toast(e.target.value === 'window' ? 'Light: window at the side' : 'Light: lamp straight above');
+  });
+  $('#set-watering').addEventListener('change', (e) => {
+    profile.settings.watering = e.target.checked;
+    save();
+    toast(e.target.checked ? 'Watering recorder on (Home page)' : 'Watering recorder off');
+  });
+
+  // Diary
+  $('#cal-prev').addEventListener('click', () => {
+    calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() - 1, 1, 12);
+    renderDiary();
+  });
+  $('#cal-next').addEventListener('click', () => {
+    calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + 1, 1, 12);
+    renderDiary();
   });
 
   // Grow plan
@@ -726,6 +990,7 @@ async function init() {
     recompute();
     save();
     fillSetupForm();
+    fillSettings();
     renderHeader();
     await renderPlanPage();
   });
