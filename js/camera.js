@@ -10,7 +10,10 @@ import { scanLive, outline } from './photo.js';
 
 const LIVE_INTERVAL_MS = 400;
 
-export function mountCamera(container, { getPot, onPicture, shootLabel = 'Take picture' }) {
+// `blocked()` (optional) returns a warning when the camera may not open yet
+// (for example: watering not filled in), or nothing when it may.
+
+export function mountCamera(container, { getPot, onPicture, shootLabel = 'Take picture', blocked = () => null }) {
   container.classList.add('camera-block');
   container.innerHTML = `
     <div class="camera">
@@ -49,7 +52,19 @@ export function mountCamera(container, { getPot, onPicture, shootLabel = 'Take p
     msg.hidden = !text;
   };
 
+  function showBlocked(text) {
+    setMsg(`⚠ ${text}`);
+    msg.classList.add('warn');
+    container.querySelector('.camera').classList.remove('flash');
+  }
+
   async function start() {
+    const why = blocked();
+    if (why) {
+      showBlocked(why);
+      return;
+    }
+    msg.classList.remove('warn');
     wanted = true;
     setToggle(true);
     if (stream) return;
@@ -94,6 +109,7 @@ export function mountCamera(container, { getPot, onPicture, shootLabel = 'Take p
     shoot.disabled = true;
     setToggle(false);
     setMsg('Camera is off.');
+    msg.classList.remove('warn');
     status.hidden = true;
     overlay.getContext('2d').clearRect(0, 0, overlay.width, overlay.height);
   }
@@ -133,10 +149,23 @@ export function mountCamera(container, { getPot, onPicture, shootLabel = 'Take p
     onPicture(c);
   });
 
+  container.querySelector('.upload').addEventListener('click', (e) => {
+    const why = blocked();
+    if (why) {
+      e.preventDefault();
+      showBlocked(why);
+    }
+  });
+
   fileInput.addEventListener('change', async (e) => {
     const file = e.target.files[0];
     e.target.value = '';
     if (!file) return;
+    const why = blocked();
+    if (why) {
+      showBlocked(why);
+      return;
+    }
     const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
     const c = document.createElement('canvas');
     c.width = bitmap.width;
@@ -151,5 +180,5 @@ export function mountCamera(container, { getPot, onPicture, shootLabel = 'Take p
     container.querySelector('.camera').classList.add('flash');
   }
 
-  return { start, stop, setBusy: (b) => (shoot.disabled = b || !stream) };
+  return { start, stop, clearBlocked: () => { if (!wanted && msg.classList.contains('warn')) { msg.classList.remove('warn'); setMsg('Camera is off.'); } }, setBusy: (b) => (shoot.disabled = b || !stream) };
 }

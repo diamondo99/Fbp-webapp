@@ -34,9 +34,20 @@
   <main>
     <!-- Home ------------------------------------------------------------ -->
     <section class="page" data-page="home">
+      <section class="card" id="watering-card" hidden>
+        <h2>Watering</h2>
+        <p class="hint top">Fill this in before taking today's picture.</p>
+        <div class="water-row">
+          <label>Last watered <input id="water-date" type="date"></label>
+          <button type="button" id="water-today" class="blue">Watered today</button>
+        </div>
+        <label class="check"><input type="checkbox" id="water-after"> I will water after taking the picture</label>
+        <p id="water-status" class="status"></p>
+      </section>
+
       <section class="card">
         <h2>Check the pot</h2>
-        <p class="hint top">Get the pot and the window markers in the frame, then take a picture.</p>
+        <p class="hint top" id="home-camera-hint">Get the pot and the paper markers (101 and 102) in the frame, then take a picture.</p>
         <div id="home-camera"></div>
         <p id="home-status" class="status"></p>
       </section>
@@ -65,8 +76,8 @@
         </div>
         <p class="hint legend">
           <span class="key"><span class="swatch plant"></span>the plant up to that day</span>
-          <span class="key"><span class="swatch line"></span>the target: red today, blue further away</span>
-          <span class="key"><span class="swatch window"></span>the window</span>
+          <span class="key"><span class="swatch line"></span>the target: bright red is what grows next, fading to blue later</span>
+          <span class="key" id="legend-light"><span class="swatch lamp"></span>light from above</span>
         </p>
       </section>
 
@@ -76,8 +87,35 @@
         <p class="hint">Tap a step to change it. Changing the plan or placing the pot differently changes the target shape.</p>
       </section>
 
+      <section class="card" id="alt-card">
+        <h2>Other grow plans</h2>
+        <p class="hint top">Two other ways to go on from today. The days so far stay the same.</p>
+        <div class="alts">
+          <div class="alt" data-alt="0">
+            <canvas class="mini-viewer" id="alt-viewer-0" aria-label="3D view of other grow plan A"></canvas>
+            <p class="alt-info"></p>
+            <button type="button" class="go alt-use">Change to this plan</button>
+          </div>
+          <div class="alt" data-alt="1">
+            <canvas class="mini-viewer" id="alt-viewer-1" aria-label="3D view of other grow plan B"></canvas>
+            <p class="alt-info"></p>
+            <button type="button" class="go alt-use">Change to this plan</button>
+          </div>
+        </div>
+      </section>
+
       <details class="card" id="setup">
-        <summary><h2>Setup</h2></summary>
+        <summary><h2>Setup and settings</h2></summary>
+        <fieldset id="settings">
+          <legend>Settings (saved straight away)</legend>
+          <label>Light
+            <select id="set-light">
+              <option value="overhead">Lamp straight above the pot (default)</option>
+              <option value="window">Window at the side</option>
+            </select>
+          </label>
+          <label class="check"><input type="checkbox" id="set-watering"> Watering recorder: ask when the plant was last watered before the camera opens</label>
+        </fieldset>
         <form id="setup-form">
           <label>Pot
             <select name="pot">
@@ -92,7 +130,7 @@
             <label>Final stem length (mm) <input name="maxLengthMm" type="number" step="10"></label>
             <label>Growth rate (per day) <input name="growthRate" type="number" step="0.01"></label>
             <label>Turning up, gravitropism (per day) <input name="gravitropism" type="number" step="0.1"></label>
-            <label>Turning to window, phototropism (per day) <input name="phototropism" type="number" step="0.1"></label>
+            <label>Turning to the light, phototropism (per day) <input name="phototropism" type="number" step="0.1"></label>
           </fieldset>
           <p class="apply-note">press apply after making changes</p>
           <div class="actions setup-actions">
@@ -188,6 +226,18 @@
           <button class="go">Add</button>
         </form>
       </section>
+
+      <section class="card" id="diary-card">
+        <h2>Picture diary</h2>
+        <p class="hint top">Days with a picture are marked. Tap a day to see its pictures and notes.</p>
+        <div class="cal-head">
+          <button type="button" id="cal-prev" class="secondary" aria-label="Previous month">‹</button>
+          <strong id="cal-title"></strong>
+          <button type="button" id="cal-next" class="secondary" aria-label="Next month">›</button>
+        </div>
+        <div id="calendar" class="calendar" role="grid"></div>
+        <div id="diary-day"></div>
+      </section>
     </section>
   </main>
 
@@ -201,7 +251,7 @@
       </div>
       <h3>Face on the table</h3>
       <div id="bottom-picker" class="picker"></div>
-      <h3>Face towards the window</h3>
+      <h3 id="side-heading">Face towards the paper markers</h3>
       <div id="window-picker" class="picker"></div>
       <div id="days-row">
         <label>Days <input id="pose-days" type="number" min="1" max="30" value="3"></label>
@@ -209,6 +259,19 @@
       <div class="actions">
         <button value="cancel" id="pose-cancel" class="secondary">Cancel</button>
         <button value="save" id="pose-save" class="go">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="notes-dialog">
+    <form method="dialog" id="notes-form">
+      <h2>Picture saved</h2>
+      <img id="notes-photo" alt="The picture just taken">
+      <p id="notes-pose" class="instruction"></p>
+      <label>Notes <textarea id="notes-text" rows="4" placeholder="How does the plant look? Anything special today?"></textarea></label>
+      <label class="check" id="notes-water-row" hidden><input type="checkbox" id="notes-watered"> I watered the plant just now</label>
+      <div class="actions">
+        <button value="save" class="go">Save notes</button>
       </div>
     </form>
   </dialog>

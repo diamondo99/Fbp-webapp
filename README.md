@@ -1,8 +1,8 @@
 # Grow plan app for the polyhedral plant pot
 
 A mobile web app that helps someone grow a pea plant into an unusual shape
-with a pot that can rest on different faces. Gravity and the window light
-make the stem bend, so changing which face the pot rests on changes the shape.
+with a pot that can rest on different faces. Gravity and the light (by
+default a lamp straight above the pot) make the stem bend, so changing which face the pot rests on changes the shape.
 
 The app:
 
@@ -26,14 +26,25 @@ Data is saved on the phone (browser storage), per profile.
 
 | Page | What it is for |
 |------|----------------|
+| **Home** | With the watering recorder on (Settings): a Watering box that must be filled in each day before the camera opens, or ticked "I will water after taking the picture". After a picture, a box for notes. |
 | **Home** | The project name (markers 0–10), the date and the day of the grow plan. A camera box (off until you press *Turn camera on*; the same button turns it off): the app checks the markers while you aim and warns when too few can be read. A good picture logs today's position and opens the grow plan. |
-| **Grow plan** | The 3D view (plant, target line from red `#E82F17` today to dark blue `#0B054D` further away, the window), the day slider, the plan steps and Setup. |
+| **Grow plan** | The 3D view (plant, the lamp above with its light cone, the A4 sheet, and the target line: only the part that grows next is bright red `#E82F17`, fading smoothly to dark blue `#0B054D`), the day slider, the plan steps, two **other grow plans** (small 3D views with *Change to this plan*), and *Setup and settings* (light: lamp above or window; watering recorder on/off). |
 | **Test 1 · Collect** | Take any number of pictures; each position counts as 3 days (changeable). The plant is only shown after *Done*. |
 | **Test 2 · Paint** | Each picture adds a position with a days slider; the plant updates live. |
 | **Test 3 · Follow** | A target shape is given; take a picture per step to try to follow it. Shows a match score and an optional hint. |
-| **Profile** | Several profiles, each with its own plan, log and test rounds. |
+| **Profile** | Several profiles, each with its own plan, log and test rounds, and a **picture diary**: a calendar with the days a picture was taken; tap a day to see its pictures and notes. |
 
-## Demo setup: the window
+## Demo setup: the A4 sheet (default)
+
+The light comes from a lamp straight above the pot. Put the pot in the middle
+of the A4 sheet that has ArUco markers **101 and 102** (4×4 dictionary,
+`ARUCO_4X4_1000_ID101/102.svg`) along one edge. Keep the pot and both
+markers in the picture. The app works out which pot face points towards the
+markers' edge; that is the "markers" face in the plan. With overhead light
+this turn does not change how the plant grows, but it keeps the pot's
+position exact.
+
+## Demo setup: the window (optional, Settings → Light → Window)
 
 Put the mockup window on a sheet of paper, with ArUco markers **101 and 102**
 (4×4 dictionary, the `ARUCO_4X4_1000_ID101/102.svg` files) on the paper along
@@ -83,6 +94,8 @@ This needs Node 18 or later. The photo tests also need Python 3 with Pillow
 | `js/planner.js` | Generates plans (seeded random, so a shape can be reproduced), merges the plan with the daily log, and computes the target shape. |
 | `js/aruco.js` | Draws markers as SVG and finds them in photos (pot ids 0–18 and window ids 101/102, using js-aruco2). |
 | `js/orientation.js` | Fits the pot's rotation to the markers found, picks the face on the table, and the face towards the window from markers 101/102. |
+| `js/colors.js` | The colours of the target line (bright red for the day that grows next, fading to blue). |
+| `js/photos.js` | Diary pictures, stored in the browser's IndexedDB. |
 | `js/photo.js` | Checks a live frame or a picture: enough markers or a warning, and the pose. |
 | `js/camera.js` | The live camera box. |
 | `js/modes.js` | The three test modes (no user interface). |

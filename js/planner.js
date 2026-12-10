@@ -129,3 +129,25 @@ export function stepAt(plan, day) {
   }
   return { index: -1, start };
 }
+
+/**
+ * Another plan that keeps days 0..fromDay-1 of `plan` and generates new steps
+ * from `fromDay` to the end (same length), from `seed`. The first new step
+ * is never the same as the current plan's step on `fromDay`, so the
+ * alternative really starts differently.
+ */
+export function alternativePlan(pot, plan, fromDay, seed, options = {}) {
+  const days = expandPlan(plan);
+  const from = Math.max(0, Math.min(days.length - 1, fromDay));
+  const rest = days.length - from;
+  const before = days.slice(0, from);
+  const prev = before.at(-1) || days[from];
+  const current = days[from];
+  let gen = null;
+  for (let tries = 0; tries < 20; tries++) {
+    gen = generatePlan(pot, seed + tries * 7919, { ...options, days: rest, uprightDays: from === 0 ? DEFAULT_PLAN_OPTIONS.uprightDays : 0 });
+    const first = gen[0];
+    if (from === 0 || (first.bottom !== current.bottom && first.bottom !== prev.bottom)) break;
+  }
+  return compressDays([...before, ...expandPlan(gen)]);
+}
