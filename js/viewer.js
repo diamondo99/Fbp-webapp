@@ -129,13 +129,15 @@ export class PotViewer {
     loop();
   }
 
-  // A4 sheet under the pot (pot in the middle), with markers 101 and 102
-  // along the edge on the +X side: that is the side the pose's "markers"
-  // face points to.
+  // A4 sheet under the pot (pot in the middle), turned so that one
+  // LONG edge (297 mm) is on the +X side. Markers 101 and 102 sit along that
+  // long edge: that is the side the pose's "markers" face points to.
   buildSheet() {
     this.sheet = new THREE.Group();
+    const A4_LONG = 297;
+    const A4_SHORT = 210;
     const paper = new THREE.Mesh(
-      new THREE.PlaneGeometry(297, 210),
+      new THREE.PlaneGeometry(A4_SHORT, A4_LONG), // x: short side, z: long side
       new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95 }),
     );
     paper.rotation.x = -Math.PI / 2;
@@ -147,7 +149,7 @@ export class PotViewer {
       const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.MeshBasicMaterial({ map: markerTexture(id) }));
       m.rotation.x = -Math.PI / 2;
       m.rotation.z = Math.PI / 2; // marker's top towards the pot
-      m.position.set(297 / 2 - size / 2 - 8, 0.6, (i ? 1 : -1) * 60);
+      m.position.set(A4_SHORT / 2 - size / 2 - 8, 0.6, (i ? 1 : -1) * 90);
       this.sheet.add(m);
     });
     this.scene.add(this.sheet);

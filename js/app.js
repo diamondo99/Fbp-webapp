@@ -4,7 +4,7 @@
 import { loadPot, POTS, allowedBottoms, windowFaces, poseTransform, defaultPose } from './pot.js';
 import {
   generatePlan, totalDays, expandPlan, effectiveDays, deviations, targetShape,
-  compressDays, dayNumber, stepAt, alternativePlan,
+  compressDays, dayNumber, stepAt, alternativePlan, setDays,
 } from './planner.js';
 import { markerSvg } from './aruco.js';
 import { PotViewer } from './viewer.js';
@@ -14,7 +14,7 @@ import { simulatePositions, followTarget, followPositions, matchScore } from './
 import {
   loadStore, saveStore, activeProfile, newProfile, newPlanState, newTests, todayIso, wateringReady, journalDays,
 } from './store.js';
-import { putPhoto, getPhoto, shrink } from './photos.js';
+import { putPhoto, getPhoto, deletePhoto, shrink } from './photos.js';
 
 const $ = (sel) => document.querySelector(sel);
 const PAGES = ['home', 'plan', 'collect', 'paint', 'follow', 'profiles'];
@@ -33,7 +33,17 @@ const viewers = {};
 const cameras = {};
 
 const save = () => saveStore(store);
-const today = () => dayNumber(state().startDate);
+const realToday = () => dayNumber(state().startDate);
+/** Time control (Settings): the app pretends it is the chosen day of the plan. */
+const timeControlOn = () => !!profile.settings.timeControl && Number.isFinite(state().pretendDay);
+const today = () => (timeControlOn() ? state().pretendDay : realToday());
+const samePose = (a, b) => !!a && !!b && a.bottom === b.bottom && a.window === b.window;
+/** The calendar date of plan day `d`. */
+const planDate = (d) => {
+  const x = new Date(`${state().startDate}T12:00:00`);
+  x.setDate(x.getDate() + d);
+  return x;
+};
 const clampDay = (d) => Math.max(0, Math.min(totalDays(state().plan) - 1, d));
 const tick = () => new Promise((r) => setTimeout(r, 30));
 const windowDistance = () => Math.max(320, state().growth.maxLengthMm + 80);
@@ -55,13 +65,15 @@ function poseHtml(pose, size = 36) {
 
 function renderHeader() {
   $('#project-name').innerHTML = PROJECT_NAME_IDS.map((id) => markerSvg(id, 32)).join('');
-  $('#date-text').textContent = new Date().toLocaleDateString('en-GB', {
-    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
-  });
   const t = today();
   const n = totalDays(state().plan);
+  const pretend = timeControlOn() && t !== realToday();
+  $('#date-text').textContent = (pretend ? planDate(t) : new Date()).toLocaleDateString('en-GB', {
+    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
+  });
   $('#day-badge').textContent =
-    t < 0 ? `Grow plan starts in ${-t} day${t === -1 ? '' : 's'}` : t >= n ? 'Grow plan finished' : `Day ${t} of the grow plan`;
+    (t < 0 ? `Grow plan starts in ${-t} day${t === -1 ? '' : 's'}` : t >= n ? 'Grow plan finished' : `Day ${t} of the grow plan`) +
+    (pretend ? ' (time control)' : '');
   $('#profile-name').textContent = profile.name;
 }
 
@@ -195,18 +207,39 @@ function renderToday() {
   instr.innerHTML = `Rest the pot on ${markerSvg(planned.bottom, 44)} and turn ${markerSvg(planned.window, 44)} towards ${sideText()}.`;
   const logged = state().log[t];
   if (logged) {
-    const same = logged.bottom === planned.bottom && logged.window === planned.window;
+    const same = !logged.planned && logged.bottom === planned.bottom && logged.window === planned.window;
     status.innerHTML = same
       ? `Logged for today${logged.source === 'photo' ? ' from a picture' : ''}. ✓`
-      : `Logged differently today: ${poseHtml(logged, 28)} The target shape was updated.`;
+      : `Logged differently today: ${poseHtml(logged, 28)} The plan and the target shape were updated.`;
     if (!same) status.className = 'status warn';
   } else {
     status.textContent = daysLeft > 1 ? `Keep it like this for ${daysLeft} days.` : 'Last day in this position.';
   }
 }
 
+/**
+ * Log how the pot is placed today. When that differs from the plan, the plan
+ * itself follows: today and the rest of the current step get the new
+ * placement, so the markers in the plan list and the target shape match what
+ * the user really did. `planned` keeps what the plan said before.
+ */
 function logToday(pose, source) {
-  state().log[today()] = { bottom: pose.bottom, window: pose.window, source };
+  const t = today();
+  const s = state();
+  const entry = { bottom: pose.bottom, window: pose.window, source };
+  const n = totalDays(s.plan);
+  if (t >= 0 && t < n) {
+    const current = expandPlan(s.plan)[t];
+    const original = s.log[t]?.planned || current;
+    if (!samePose(original, pose)) entry.planned = { bottom: original.bottom, window: original.window };
+    if (!samePose(current, pose)) {
+      const step = stepAt(s.plan, t);
+      const end = step.start + s.plan[step.index].days - 1;
+      s.plan = setDays(s.plan, t, end, pose);
+      s.altSeeds = null;
+    }
+  }
+  s.log[t] = entry;
   recompute();
   save();
 }
@@ -354,14 +387,42 @@ async function renderDiaryDay(days) {
       : '<p class="hint">No pictures yet. Pictures taken on the Home page appear here with their notes.</p>';
     return;
   }
-  el.innerHTML = `<h3>${fmtDate(day.date)}</h3>`;
+  el.innerHTML =
+    `<div class="diary-day-head"><h3>${fmtDate(day.date)}</h3>` +
+    `<button type="button" class="danger small-btn" id="diary-delete-day">Delete this day</button></div>`;
+  const delDay = $('#diary-delete-day');
+  delDay.onclick = async () => {
+    if (!delDay.dataset.armed) {
+      delDay.dataset.armed = '1';
+      delDay.textContent = `Tap again to delete ${day.entries.length} picture${day.entries.length === 1 ? '' : 's'}`;
+      return;
+    }
+    await deleteJournalEntries(day.entries);
+    diaryDate = null;
+    renderDiary();
+    toast('Day deleted from the diary');
+  };
   for (const e of day.entries) {
     const div = document.createElement('div');
     div.className = 'diary-entry';
     div.innerHTML =
       `<div class="meta"><strong>${e.time}</strong>${e.day >= 0 ? ` · day ${e.day}` : ''} · ${poseHtml(e.pose, 24)}` +
-      `${e.watered ? ' · 💧 watered' : ''}</div><p class="notes"></p><img alt="Picture of ${e.date} ${e.time}" hidden>`;
+      `${e.watered ? ' · 💧 watered' : ''}` +
+      `<button type="button" class="danger small-btn remove-entry">Delete</button></div>` +
+      `<p class="notes"></p><img alt="Picture of ${e.date} ${e.time}" hidden>`;
     div.querySelector('.notes').textContent = e.notes || 'No notes.';
+    const del = div.querySelector('.remove-entry');
+    del.onclick = async () => {
+      if (!del.dataset.armed) {
+        del.dataset.armed = '1';
+        del.textContent = 'Tap again to delete';
+        return;
+      }
+      await deleteJournalEntries([e]);
+      if (day.entries.length === 1) diaryDate = null;
+      renderDiary();
+      toast('Picture deleted from the diary');
+    };
     el.appendChild(div);
     getPhoto(e.photo).then((src) => {
       const img = div.querySelector('img');
@@ -371,6 +432,14 @@ async function renderDiaryDay(days) {
       }
     });
   }
+}
+
+/** Remove diary entries and their pictures. The grow plan log is not changed. */
+async function deleteJournalEntries(entries) {
+  const ids = new Set(entries.map((e) => e.id));
+  profile.journal = profile.journal.filter((e) => !ids.has(e.id));
+  save();
+  await Promise.all(entries.map((e) => deletePhoto(e.photo)));
 }
 
 // ---------------------------------------------------------------------------
@@ -404,7 +473,7 @@ function renderBanner() {
   el.className = `card banner ${same ? 'ok' : 'warn'}`;
   el.innerHTML =
     `<div class="instruction">Today's picture: ${poseHtml(pose, 32)}</div>` +
-    `<p class="status">${same ? 'That matches the plan. ✓' : 'That is not the planned position, so the target shape was updated.'}` +
+    `<p class="status">${same ? 'That matches the plan. ✓' : 'That is not the planned position, so the plan below (markers and days) and the target shape were updated.'}` +
     `${notes.length ? ' ' + notes.join(' ') : ''}</p>` +
     `<div class="actions small"><button type="button" class="secondary" id="banner-edit">Change</button>` +
     `<button type="button" class="secondary" id="banner-close">OK</button></div>`;
@@ -425,6 +494,8 @@ function renderPlanList() {
   const list = $('#plan-list');
   const t = today();
   const devs = new Set(deviations(state().plan, state().log));
+  const log = state().log;
+  for (const d of Object.keys(log)) if (log[d].planned) devs.add(Number(d));
   list.innerHTML = '';
   let start = 0;
   state().plan.forEach((step, i) => {
@@ -435,8 +506,10 @@ function renderPlanList() {
     li.className = isCurrent ? 'current' : isPast ? 'past' : '';
     let offPlan = 0;
     for (let d = start; d <= end; d++) if (devs.has(d)) offPlan++;
+    let fromPhoto = false;
+    for (let d = start; d <= end; d++) if (devs.has(d) && log[d]?.source === 'photo') fromPhoto = true;
     const tag = offPlan
-      ? `<span class="tag warn">${offPlan} day${offPlan > 1 ? 's' : ''} placed differently</span>`
+      ? `<span class="tag warn">${fromPhoto ? 'updated from your picture' : `${offPlan} day${offPlan > 1 ? 's' : ''} placed differently`}</span>`
       : `<span class="tag">${isCurrent ? 'now' : isPast ? 'done' : ''}</span>`;
     li.innerHTML =
       `<span class="days">Day ${start}${end > start ? `–${end}` : ''}</span>` +
@@ -475,11 +548,12 @@ async function renderAlternatives() {
   if (card.hidden) return;
   const alts = alternatives();
   const t = clampDay(today());
+  $('#alt-from').textContent = alts[0].from === realToday() && !timeControlOn() ? 'today' : `day ${alts[0].from}`;
   for (let i = 0; i < alts.length; i++) {
     const { plan, from, shape: s } = alts[i];
     const v = await getViewer(`alt${i}`, `#alt-viewer-${i}`, { mini: true });
-    const days = effectiveDays(plan, state().log);
-    v.setPose(poseTransform(pot, days[t]));
+    // Always the pot standing upright, so the shape of the plant is easy to see.
+    v.setPose(poseTransform(pot, defaultPose(pot)));
     v.setStem({ points: s.points, upto: s.dayEnds[t], ghost: s.points, ghostDayEnds: s.dayEnds, today: t + 1 });
     v.frameClose(s.lengths.at(-1));
     const first = expandPlan(plan)[from];
@@ -495,14 +569,47 @@ async function renderAlternatives() {
       renderHeader();
       await renderPlanPage(true);
       $('#viewer').scrollIntoView({ behavior: 'smooth', block: 'center' });
-      toast('Changed to the other plan');
+      toast('Changed to the alternative growth plan');
+    };
+    box.querySelector('.alt-new').onclick = async () => {
+      state().altSeeds[i] = Math.floor(Math.random() * 1e9);
+      save();
+      await renderAlternatives();
     };
   }
+}
+
+// Time control (Settings): a slider at the top of the grow plan.
+function renderTimeControl() {
+  const on = !!profile.settings.timeControl;
+  $('#time-card').hidden = !on;
+  if (!on) return;
+  const n = totalDays(state().plan);
+  const slider = $('#time-slider');
+  slider.max = n - 1;
+  if (!Number.isFinite(state().pretendDay)) state().pretendDay = clampDay(realToday());
+  state().pretendDay = clampDay(state().pretendDay);
+  slider.value = state().pretendDay;
+  $('#time-out').textContent = state().pretendDay;
+  $('#time-date').textContent = planDate(state().pretendDay).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+}
+
+/** Everything on the grow plan page that depends on what day it is. */
+async function setPretendDay(d, { newAlternatives = false } = {}) {
+  state().pretendDay = clampDay(d);
+  if (newAlternatives) state().altSeeds = null;
+  renderTimeControl();
+  renderHeader();
+  $('#day-slider').value = clampDay(today());
+  renderPlanViewer(clampDay(today()));
+  renderPlanList();
+  await renderAlternatives();
 }
 
 async function renderPlanPage(keepDay = false) {
   const v = await getViewer('plan', '#viewer');
   const n = totalDays(state().plan);
+  renderTimeControl();
   const slider = $('#day-slider');
   slider.max = n - 1;
   if (!keepDay) slider.value = clampDay(today());
@@ -548,6 +655,7 @@ function regenerate() {
 function fillSettings() {
   $('#set-light').value = windowMode() ? 'window' : 'overhead';
   $('#set-watering').checked = profile.settings.watering;
+  $('#set-time').checked = !!profile.settings.timeControl;
 }
 
 // ---------------------------------------------------------------------------
@@ -694,7 +802,9 @@ async function renderFollow() {
   const doneDays = user.days.length;
   const step = positions.length;
   const finished = step >= target.plan.length;
-  v.setPose(poseTransform(pot, user.days.at(-1) || defaultPose(pot)));
+  // The view stays as it is when a picture is taken: the pot keeps standing
+  // upright (the shapes are in the pot's own frame), only the plant grows.
+  v.setPose(poseTransform(pot, defaultPose(pot)));
   v.setStem({
     points: positions.length ? user.shape.points : null,
     ghost: target.shape.points,
@@ -937,6 +1047,25 @@ async function init() {
     save();
     await renderPlanPage();
     toast(e.target.value === 'window' ? 'Light: window at the side' : 'Light: lamp straight above');
+  });
+  $('#set-time').addEventListener('change', async (e) => {
+    profile.settings.timeControl = e.target.checked;
+    if (e.target.checked) state().pretendDay = clampDay(realToday());
+    state().altSeeds = null;
+    save();
+    renderHeader();
+    await renderPlanPage();
+    if (e.target.checked) $('#time-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    toast(e.target.checked ? 'Time control on: use the slider at the top' : 'Time control off: back to the real day');
+  });
+  $('#time-slider').addEventListener('input', (e) => setPretendDay(Number(e.target.value)));
+  $('#time-slider').addEventListener('change', async (e) => {
+    await setPretendDay(Number(e.target.value), { newAlternatives: true });
+    save();
+  });
+  $('#time-real').addEventListener('click', async () => {
+    await setPretendDay(realToday(), { newAlternatives: true });
+    save();
   });
   $('#set-watering').addEventListener('change', (e) => {
     profile.settings.watering = e.target.checked;
