@@ -21,7 +21,8 @@ export function newPlanState(potName = 'dodecahedron', days = 28) {
     days,
     seed: newSeed(),
     plan: null, // filled once the pot is loaded
-    log: {}, // day -> { bottom, window, source }
+    log: {}, // day -> { bottom, window, source, planned? } (planned: what the plan said before)
+    pretendDay: null, // day the app pretends it is (only used when time control is on)
     growth: { ...DEFAULT_GROWTH },
   };
 }
@@ -37,6 +38,7 @@ export function newTests() {
 export function newSettings() {
   return {
     watering: false, // ask when the plant was last watered before the camera opens
+    timeControl: false, // slider on the grow plan that lets the app pretend it is another day
   };
 }
 

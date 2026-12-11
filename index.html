@@ -66,6 +66,14 @@
 
     <!-- Grow plan ------------------------------------------------------- -->
     <section class="page" data-page="plan">
+      <section class="card time-card" id="time-card" hidden>
+        <div class="slider-row">
+          <label for="time-slider">Pretend today is day <output id="time-out">0</output></label>
+          <input id="time-slider" type="range" min="0" max="28" value="0">
+        </div>
+        <p class="hint"><span id="time-date"></span> · Time control is on (Settings). <button type="button" id="time-real" class="secondary small-btn">Back to the real day</button></p>
+      </section>
+
       <div id="plan-banner" class="card banner" hidden></div>
 
       <section class="viewer-card">
@@ -81,27 +89,31 @@
         </p>
       </section>
 
+      <section class="card" id="alt-card">
+        <h2>Alternative growth plans</h2>
+        <p class="hint top">Two other ways to go on from <span id="alt-from">today</span>. The days so far stay the same. The pot is shown standing upright so the shape is easy to see.</p>
+        <div class="alts">
+          <div class="alt" data-alt="0">
+            <h3>Alternative growth plan A</h3>
+            <canvas class="mini-viewer" id="alt-viewer-0" aria-label="3D view of alternative growth plan A"></canvas>
+            <p class="alt-info"></p>
+            <button type="button" class="go alt-use">Change to this plan</button>
+            <button type="button" class="secondary alt-new">Generate a new one</button>
+          </div>
+          <div class="alt" data-alt="1">
+            <h3>Alternative growth plan B</h3>
+            <canvas class="mini-viewer" id="alt-viewer-1" aria-label="3D view of alternative growth plan B"></canvas>
+            <p class="alt-info"></p>
+            <button type="button" class="go alt-use">Change to this plan</button>
+            <button type="button" class="secondary alt-new">Generate a new one</button>
+          </div>
+        </div>
+      </section>
+
       <section class="card">
         <h2>Plan</h2>
         <ol id="plan-list" class="plan"></ol>
         <p class="hint">Tap a step to change it. Changing the plan or placing the pot differently changes the target shape.</p>
-      </section>
-
-      <section class="card" id="alt-card">
-        <h2>Other grow plans</h2>
-        <p class="hint top">Two other ways to go on from today. The days so far stay the same.</p>
-        <div class="alts">
-          <div class="alt" data-alt="0">
-            <canvas class="mini-viewer" id="alt-viewer-0" aria-label="3D view of other grow plan A"></canvas>
-            <p class="alt-info"></p>
-            <button type="button" class="go alt-use">Change to this plan</button>
-          </div>
-          <div class="alt" data-alt="1">
-            <canvas class="mini-viewer" id="alt-viewer-1" aria-label="3D view of other grow plan B"></canvas>
-            <p class="alt-info"></p>
-            <button type="button" class="go alt-use">Change to this plan</button>
-          </div>
-        </div>
       </section>
 
       <details class="card" id="setup">
@@ -114,6 +126,7 @@
               <option value="window">Window at the side</option>
             </select>
           </label>
+          <label class="check"><input type="checkbox" id="set-time"> Time control: a slider at the top of the grow plan lets the app pretend it is any day of the plan (for demonstrations)</label>
           <label class="check"><input type="checkbox" id="set-watering"> Watering recorder: ask when the plant was last watered before the camera opens</label>
         </fieldset>
         <form id="setup-form">
