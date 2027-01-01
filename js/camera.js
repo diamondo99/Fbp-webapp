@@ -8,7 +8,7 @@
 
 import { scanLive, outline } from './photo.js';
 
-const LIVE_INTERVAL_MS = 400;
+const LIVE_PAUSE_MS = 250; // at least this long between two checks; longer on slow phones
 
 // `blocked()` (optional) returns a warning when the camera may not open yet
 // (for example: watering not filled in), or nothing when it may.
@@ -44,7 +44,6 @@ export function mountCamera(container, { getPot, onPicture, shootLabel = 'Take p
 
   let stream = null;
   let timer = null;
-  let busy = false;
   let wanted = false;
 
   const setMsg = (text) => {
@@ -90,7 +89,7 @@ export function mountCamera(container, { getPot, onPicture, shootLabel = 'Take p
       await video.play().catch(() => {});
       setMsg('');
       shoot.disabled = false;
-      timer = setInterval(liveCheck, LIVE_INTERVAL_MS);
+      timer = setTimeout(liveLoop, LIVE_PAUSE_MS);
     } catch (err) {
       setMsg(`No camera: ${err.message || err.name}. Use a saved photo instead.`);
       shoot.disabled = true;
@@ -101,7 +100,7 @@ export function mountCamera(container, { getPot, onPicture, shootLabel = 'Take p
 
   function stop() {
     wanted = false;
-    clearInterval(timer);
+    clearTimeout(timer);
     timer = null;
     if (stream) stream.getTracks().forEach((t) => t.stop());
     stream = null;
@@ -114,29 +113,34 @@ export function mountCamera(container, { getPot, onPicture, shootLabel = 'Take p
     overlay.getContext('2d').clearRect(0, 0, overlay.width, overlay.height);
   }
 
+  function liveLoop() {
+    const t0 = performance.now();
+    try {
+      liveCheck();
+    } finally {
+      // Rest at least as long as the check took, so the page stays responsive.
+      if (stream) timer = setTimeout(liveLoop, Math.max(LIVE_PAUSE_MS, performance.now() - t0));
+    }
+  }
+
   function liveCheck() {
     const pot = getPot();
-    if (busy || !pot || video.readyState < 2 || !container.offsetParent) return;
-    busy = true;
-    try {
-      const { detections, quality, width, height } = scanLive(pot, video);
-      // Match the overlay to the video as shown (object-fit: cover).
-      const cw = video.clientWidth;
-      const ch = video.clientHeight;
-      overlay.width = cw;
-      overlay.height = ch;
-      const ctx = overlay.getContext('2d');
-      ctx.clearRect(0, 0, cw, ch);
-      if (width) {
-        const f = Math.max(cw / width, ch / height);
-        outline(ctx, detections, f, (cw - width * f) / 2, (ch - height * f) / 2);
-      }
-      status.hidden = false;
-      status.className = `cam-status ${quality.level}`;
-      status.textContent = quality.level === 'bad' ? `⚠ ${quality.message}` : quality.message;
-    } finally {
-      busy = false;
+    if (!pot || video.readyState < 2 || !container.offsetParent) return;
+    const { detections, quality, width, height } = scanLive(pot, video);
+    // Match the overlay to the video as shown (object-fit: cover).
+    const cw = video.clientWidth;
+    const ch = video.clientHeight;
+    overlay.width = cw;
+    overlay.height = ch;
+    const ctx = overlay.getContext('2d');
+    ctx.clearRect(0, 0, cw, ch);
+    if (width) {
+      const f = Math.max(cw / width, ch / height);
+      outline(ctx, detections, f, (cw - width * f) / 2, (ch - height * f) / 2);
     }
+    status.hidden = false;
+    status.className = `cam-status ${quality.level}`;
+    status.textContent = quality.level === 'bad' ? `⚠ ${quality.message}` : quality.message;
   }
 
   shoot.addEventListener('click', () => {

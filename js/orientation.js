@@ -1,166 +1,87 @@
-// Work out which face the pot rests on from the markers found in a photo.
+// How the pot stands on the table, from the poses found in a picture
+// (pose3d.js gives pot -> camera and paper sheet -> camera).
 //
-// 1. Fit an affine camera (weak perspective) to all marker corners: their 3D
-//    positions on the pot are known from the JSON file. This needs at least
-//    two markers on different faces.
-// 2. That gives the pot's rotation relative to the camera.
-// 3. ASSUMPTION: the photo is upright and taken from somewhat above, so
-//    "down" in the world is down in the image, tilted away from the camera by
-//    `cameraPitchDeg`. The resting face is the face whose normal points most
-//    along that down direction.
+// With the paper markers in view the pot is measured against the paper: how
+// far it is turned, and whether it stands flat. Without them only the face on
+// the table can be worked out, with this ASSUMPTION: the photo is upright and
+// taken from somewhat above, so "down" is down in the picture, tilted away
+// from the camera by `cameraPitchDeg`.
 
-import { add, sub, scale, dot, cross, normalize, matVec, solve, norm } from './vec.js';
-import { tiltRotation, windowFaces } from './pot.js';
+import { dot, matVec, matMul, transpose, rotationBetween, rotZ } from './vec.js';
+import { windowFaces, DOWN } from './pot.js';
 
 export const DEFAULT_CAMERA_PITCH_DEG = 35;
 
-const dot4 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+/**
+ * A pot on a table stands flat on a face. Measured against the project's own
+ * pictures, pots that stand flat read as up to 4 degrees off, so below this the
+ * tilt is measuring noise and the pot is taken as flat. Above it the pot is
+ * really propped up, and the tilt is kept. With one paper marker the
+ * measurement is rougher.
+ */
+export const FLAT_DEG = 8;
+export const FLAT_DEG_ONE_MARKER = 15;
 
-function leastSquares(rows, rhs) {
-  const n = rows[0].length;
-  const A = Array.from({ length: n }, () => new Array(n).fill(0));
-  const b = new Array(n).fill(0);
-  rows.forEach((r, k) => {
-    for (let i = 0; i < n; i++) {
-      b[i] += r[i] * rhs[k];
-      for (let j = 0; j < n; j++) A[i][j] += r[i] * r[j];
-    }
-  });
-  return solve(A, b);
-}
+const deg = (r) => (r * 180) / Math.PI;
+const angle = (c) => deg(Math.acos(Math.max(-1, Math.min(1, c))));
+const wrap = (d) => ((((d + 180) % 360) + 360) % 360) - 180;
 
-/** Rotation pot -> camera (rows r1, r2, r3) from the detections, or null. */
-export function fitRotation(pot, detections) {
-  const usable = detections.filter((d) => pot.byId.has(d.id));
-  if (usable.length < 2) return null;
-  const rows = [];
-  const us = [];
-  const vs = [];
-  for (const d of usable) {
-    const X = pot.byId.get(d.id).corners;
-    d.corners.forEach((c, k) => {
-      rows.push([...X[k], 1]);
-      us.push(c.x);
-      vs.push(c.y);
-    });
-  }
-  const a = leastSquares(rows, us);
-  const b = leastSquares(rows, vs);
-  const A = a.slice(0, 3);
-  const B = b.slice(0, 3);
-  const r1 = normalize(A);
-  const r2 = normalize(add(B, scale(r1, -dot(B, r1))));
-  const r3 = cross(r1, r2);
-
-  // Reprojection error, in pixels, as a sanity check.
-  let err = 0;
-  rows.forEach((r, k) => {
-    const u = dot4(a, r) - us[k];
-    const v = dot4(b, r) - vs[k];
-    err += u * u + v * v;
-  });
-  const rms = Math.sqrt(err / rows.length);
-  const scalePx = (Math.hypot(...A) + Math.hypot(...B)) / 2; // pixels per mm
-  return { R: [r1, r2, r3], a, b, rmsPx: rms, pxPerMm: scalePx, markers: usable.map((d) => d.id) };
+/** Faces ordered by how far they point along `down` (in the frame R turns to). */
+function rankFaces(pot, R, down) {
+  return pot.faces.map((f) => ({ id: f.id, score: dot(matVec(R, f.normal), down) })).sort((a, b) => b.score - a.score);
 }
 
 /**
- * Guess the resting face. Returns
- * { bottom, confidence, ranking: [{id, score}], fit } or { bottom: null, reason }.
+ * Face on the table without the paper. `seen`: ids of faces visible in the
+ * picture, which cannot be on the table.
  */
-export function restingFace(pot, detections, cameraPitchDeg = DEFAULT_CAMERA_PITCH_DEG) {
-  const fit = fitRotation(pot, detections);
-  if (!fit) return { bottom: null, reason: 'Need at least two markers in the photo.' };
+export function restingFace(pot, potPose, seen = [], cameraPitchDeg = DEFAULT_CAMERA_PITCH_DEG) {
   const pitch = (cameraPitchDeg * Math.PI) / 180;
-  const downCam = [0, Math.cos(pitch), Math.sin(pitch)];
-  const seen = new Set(fit.markers);
-  const ranking = pot.faces
-    .filter((f) => !seen.has(f.id)) // a face we can see is not on the table
-    .map((f) => ({ id: f.id, score: dot(matVec(fit.R, f.normal), downCam) }))
-    .sort((x, y) => y.score - x.score);
-  const openingScore = dot(matVec(fit.R, pot.opening.normal), downCam);
-  const best = ranking[0];
-  const second = ranking[1];
-  return {
-    bottom: best ? best.id : null,
-    // 1 = the normal points straight down; the margin says how clear the choice was.
-    confidence: best ? best.score : 0,
-    margin: best && second ? best.score - second.score : 1,
-    openingDown: openingScore > (best ? best.score : -1),
-    ranking,
-    fit,
-  };
+  const ranking = rankFaces(pot, potPose.R, [0, Math.cos(pitch), Math.sin(pitch)]).filter((f) => !seen.includes(f.id));
+  return { bottom: ranking[0].id, confidence: ranking[0].score, margin: ranking[0].score - ranking[1].score };
 }
 
-const centerOf = (d) => ({
-  x: d.corners.reduce((s, c) => s + c.x, 0) / d.corners.length,
-  y: d.corners.reduce((s, c) => s + c.y, 0) / d.corners.length,
-});
-
-/**
- * Point on the table (pot frame, mm) seen at image point (u, v).
- * The affine camera gives two equations; the table plane (the plane of the
- * face the pot rests on) gives the third.
- */
-export function imageToTable(pot, fit, bottom, u, v) {
-  const f = pot.byId.get(bottom);
-  const A = [fit.a.slice(0, 3), fit.b.slice(0, 3), f.normal];
-  const rhs = [u - fit.a[3], v - fit.b[3], dot(f.normal, f.center)];
-  return solve(A, rhs);
+/** Degrees that `face` is turned away from the markers (+ = anticlockwise from above), for rotation R. */
+export function turnFromMarkers(pot, R, face) {
+  const v = matVec(R, pot.byId.get(face).normal);
+  return deg(Math.atan2(v[1], v[0]));
 }
 
 /**
- * Which face points to the window, from the window markers in the photo.
- *
- * Markers 101 and 102 lie on the paper along the window's edge nearest the
- * pot. Their centres are put on the table plane; the window direction is
- * from the pot, square to the line through them. With one marker the
- * direction is simply towards that marker (less exact).
- *
- * Returns { window, angleDeg, markers, direction } or { window: null, reason }.
- * `angleDeg` is how far the chosen face is from pointing straight at the window.
+ * Placement measured against the paper. Returns
+ * { bottom, window, R, turnDeg, tiltDeg, flat }:
+ * R turns the pot frame to the world (Z up, X towards the paper markers).
  */
-export function windowFromPhoto(pot, fit, bottom, detections, windowIds = [101, 102]) {
-  const seen = windowIds
-    .map((id) => detections.find((d) => d.id === id))
-    .filter(Boolean);
-  if (!fit || bottom == null) return { window: null, reason: 'pot' };
-  if (!seen.length) return { window: null, reason: 'Window markers not found.' };
-  const n = pot.byId.get(bottom).normal;
-  const onPlane = (p) => sub(p, scale(n, dot(n, p) - dot(n, pot.byId.get(bottom).center)));
-  const potFoot = onPlane(pot.solidCenter);
-  const pts = seen.map((d) => {
-    const c = centerOf(d);
-    return imageToTable(pot, fit, bottom, c.x, c.y);
-  });
-  let dir;
-  if (pts.length >= 2) {
-    const edge = normalize(sub(pts[1], pts[0]));
-    const toFirst = sub(pts[0], potFoot);
-    dir = sub(toFirst, scale(edge, dot(toFirst, edge))); // perpendicular from the pot to the edge
-  } else {
-    dir = sub(pts[0], potFoot);
-  }
-  dir = sub(dir, scale(n, dot(dir, n)));
-  if (norm(dir) < 1e-6) return { window: null, reason: 'Window markers too close to the pot.' };
-  dir = normalize(dir);
+export function measurePlacement(pot, potPose, sheetPose, { markers = 2 } = {}) {
+  let R = matMul(transpose(sheetPose.R), potPose.R);
+  // X must point from the pot to the line through the markers. If the pot
+  // stands on the other side of that line, turn the world half a turn.
+  const ray = matVec(transpose(sheetPose.R), matVec(potPose.R, pot.solidCenter).map((x, i) => x + potPose.t[i]));
+  const camera = matVec(transpose(sheetPose.R), sheetPose.t.map((x) => -x));
+  const k = (0.9 - camera[2]) / ray[2]; // the middle of the pot is about 0.9 marker above the paper
+  if (camera[0] + k * ray[0] > 0) R = matMul(rotZ(Math.PI), R);
 
-  // Compare in the world frame after tilting the pot onto its bottom face.
-  const R = tiltRotation(pot, bottom);
-  const horiz = (v) => {
-    const w = matVec(R, v);
-    return normalize([w[0], w[1], 0]);
-  };
-  const want = horiz(dir);
-  let best = null;
+  const ranking = rankFaces(pot, R, DOWN);
+  const bottom = ranking[0].id;
+  const tiltDeg = angle(ranking[0].score);
+  const flat = tiltDeg < (markers > 1 ? FLAT_DEG : FLAT_DEG_ONE_MARKER);
+  if (flat) R = matMul(rotationBetween(matVec(R, pot.byId.get(bottom).normal), DOWN), R);
+
+  let window = null;
+  let turnDeg = Infinity;
   for (const id of windowFaces(pot, bottom)) {
-    const score = dot(horiz(pot.byId.get(id).normal), want);
-    if (!best || score > best.score) best = { id, score };
+    const t = turnFromMarkers(pot, R, id);
+    if (Math.abs(t) < Math.abs(turnDeg)) [window, turnDeg] = [id, t];
   }
+  return { bottom, window, R, turnDeg, tiltDeg, flat };
+}
+
+/** For a saved pose: { turnDeg, tiltDeg } from its measured rotation, or null. */
+export function measuredAngles(pot, pose) {
+  if (!pose?.R) return null;
   return {
-    window: best.id,
-    angleDeg: (Math.acos(Math.max(-1, Math.min(1, best.score))) * 180) / Math.PI,
-    markers: seen.map((d) => d.id),
-    direction: dir,
+    turnDeg: wrap(turnFromMarkers(pot, pose.R, pose.window)),
+    tiltDeg: angle(dot(matVec(pose.R, pot.byId.get(pose.bottom).normal), DOWN)),
   };
 }
+

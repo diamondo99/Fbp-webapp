@@ -1,10 +1,11 @@
 // User interface: pages (home, grow plan, three test modes, profiles), the
 // live camera, and the 3D views. Data is kept per profile in localStorage.
 
-import { loadPot, POTS, allowedBottoms, windowFaces, poseTransform, defaultPose } from './pot.js';
+import { loadPot, POTS, allowedBottoms, windowFaces, poseTransform, defaultPose, copyPose } from './pot.js';
+import { measuredAngles } from './orientation.js';
 import {
   generatePlan, totalDays, expandPlan, effectiveDays, deviations, targetShape,
-  compressDays, dayNumber, stepAt, alternativePlan, setDays,
+  compressDays, dayNumber, stepAt, alternativePlan, setDays, samePose, repairPlan,
 } from './planner.js';
 import { markerSvg } from './aruco.js';
 import { PotViewer } from './viewer.js';
@@ -12,7 +13,7 @@ import { mountCamera } from './camera.js';
 import { analyzePicture, drawPreview } from './photo.js';
 import { simulatePositions, followTarget, followPositions, matchScore } from './modes.js';
 import {
-  loadStore, saveStore, activeProfile, newProfile, newPlanState, newTests, todayIso, wateringReady, journalDays,
+  loadStore, saveStore, activeProfile, newProfile, newPlanState, newTests, switchTestPot, todayIso, wateringReady, journalDays,
 } from './store.js';
 import { putPhoto, getPhoto, deletePhoto, shrink } from './photos.js';
 
@@ -25,7 +26,9 @@ let profile = activeProfile(store);
 const state = () => profile.plan;
 const tests = () => profile.tests;
 
-let pot = null;
+const TEST_PAGES = ['collect', 'paint', 'follow'];
+const allPots = {}; // name -> geometry, both loaded at the start
+let pot = null; // the pot of the page that is open: the grow plan's, or the one chosen for the tests
 let shape = null; // current target simulation of the grow plan
 let page = 'home';
 let planBanner = null; // result of the last picture on the home page
@@ -37,7 +40,6 @@ const realToday = () => dayNumber(state().startDate);
 /** Time control (Settings): the app pretends it is the chosen day of the plan. */
 const timeControlOn = () => !!profile.settings.timeControl && Number.isFinite(state().pretendDay);
 const today = () => (timeControlOn() ? state().pretendDay : realToday());
-const samePose = (a, b) => !!a && !!b && a.bottom === b.bottom && a.window === b.window;
 /** The calendar date of plan day `d`. */
 const planDate = (d) => {
   const x = new Date(`${state().startDate}T12:00:00`);
@@ -63,6 +65,19 @@ function poseHtml(pose, size = 36) {
   );
 }
 
+/** How a picture measured the pot, in words; empty when it was not measured. */
+function measuredText(pose, short = false) {
+  const m = measuredAngles(pot, pose);
+  if (!m) return '';
+  const turn = Math.round(Math.abs(m.turnDeg));
+  const tilt = Math.round(m.tiltDeg);
+  const way = turn === 0 ? '' : m.turnDeg > 0 ? 'anticlockwise' : 'clockwise';
+  const tiltText = tilt ? `, tilted ${tilt}°` : '';
+  if (short) return `${turn ? `${turn}° ${m.turnDeg > 0 ? '↺' : '↻'}` : 'straight'}${tiltText}`;
+  return `Measured: that marker points ${turn ? `${turn}° ${way} of` : 'straight at'} ${sideText()}${tiltText}.`;
+}
+const isTilted = (pose) => (measuredAngles(pot, pose)?.tiltDeg ?? 0) > 0.5;
+
 function renderHeader() {
   $('#project-name').innerHTML = PROJECT_NAME_IDS.map((id) => markerSvg(id, 32)).join('');
   const t = today();
@@ -84,9 +99,9 @@ async function getViewer(key, canvasSel, options) {
     v.potName = null;
   }
   const v = viewers[key];
-  if (v.potName !== state().pot) {
-    v.potName = state().pot;
-    await v.setPotModel(POTS[state().pot].glb);
+  if (v.potName !== pot.name) {
+    v.potName = pot.name;
+    await v.setPotModel(POTS[pot.name].glb);
   }
   v.setWindowDistance(windowDistance());
   v.setLightMode(state().growth.light);
@@ -133,16 +148,18 @@ function choosePose({ title, pose, days, showDays, photo }) {
           : '';
     $('#photo-text').textContent = photo.res.notes.filter((n) => !/paper markers were not found/.test(n)).join(' ');
   }
-  let current = { ...pose };
+  let current = copyPose(pose); // keeps the measured turn until another face is picked
   const bottoms = allowedBottoms(pot, -1); // the user may do anything; the plan only proposes safe ones
   const draw = () => {
     fillPicker($('#bottom-picker'), pot.ids, current.bottom, bottoms, (id) => {
+      if (id !== current.bottom) delete current.R;
       current.bottom = id;
       const w = windowFaces(pot, id);
       if (!w.includes(current.window)) current.window = w[0];
       draw();
     });
     fillPicker($('#window-picker'), pot.ids, current.window, windowFaces(pot, current.bottom), (id) => {
+      if (id !== current.window) delete current.R;
       current.window = id;
       draw();
     });
@@ -177,7 +194,7 @@ async function readPicture(canvas, fallback, statusEl) {
     statusEl.className = 'status warn';
     statusEl.textContent = res.quality.level === 'bad' ? `Picture not used. ${res.quality.message}` : 'Picture not used. Take another one.';
   }
-  return pose ? { pose: { bottom: pose.bottom, window: pose.window }, res } : null;
+  return pose ? { pose: copyPose(pose), res } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -226,13 +243,14 @@ function renderToday() {
 function logToday(pose, source) {
   const t = today();
   const s = state();
-  const entry = { bottom: pose.bottom, window: pose.window, source };
+  const entry = { ...copyPose(pose), source };
   const n = totalDays(s.plan);
   if (t >= 0 && t < n) {
     const current = expandPlan(s.plan)[t];
     const original = s.log[t]?.planned || current;
-    if (!samePose(original, pose)) entry.planned = { bottom: original.bottom, window: original.window };
-    if (!samePose(current, pose)) {
+    const tilted = isTilted(pose);
+    if (!samePose(original, pose) || tilted) entry.planned = { bottom: original.bottom, window: original.window };
+    if (!samePose(current, pose) || tilted) {
       const step = stepAt(s.plan, t);
       const end = step.start + s.plan[step.index].days - 1;
       s.plan = setDays(s.plan, t, end, pose);
@@ -240,8 +258,22 @@ function logToday(pose, source) {
     }
   }
   s.log[t] = entry;
+  keepPlanFree(t + 1);
   recompute();
   save();
+}
+
+/**
+ * After a change, give later steps that would press the plant through the
+ * table another face. Steps before `fromDay` stay as they are.
+ */
+function keepPlanFree(fromDay) {
+  const s = state();
+  const { plan, changed } = repairPlan(pot, s.plan, s.log, Math.max(0, fromDay), s.growth, s.seed);
+  if (!changed) return;
+  s.plan = plan;
+  s.altSeeds = null;
+  toast(`${changed} later step${changed === 1 ? '' : 's'} changed so the plant keeps clear of the table`);
 }
 
 async function homePicture(canvas) {
@@ -282,7 +314,7 @@ async function addJournalEntry(canvas, pose, day) {
     date: todayIso(),
     time: now.toTimeString().slice(0, 5),
     day,
-    pose: { bottom: pose.bottom, window: pose.window },
+    pose: copyPose(pose),
     notes: $('#notes-text').value.trim(),
     watered: watered || w.last === todayIso(),
     photo: `${profile.id}-${now.getTime()}`,
@@ -468,11 +500,12 @@ function renderBanner() {
     return;
   }
   const { pose, planned, notes } = planBanner;
-  const same = pose.bottom === planned.bottom && pose.window === planned.window;
+  const same = samePose(pose, planned) && !isTilted(pose);
   el.hidden = false;
   el.className = `card banner ${same ? 'ok' : 'warn'}`;
   el.innerHTML =
     `<div class="instruction">Today's picture: ${poseHtml(pose, 32)}</div>` +
+    `<p class="hint">${measuredText(pose)}</p>` +
     `<p class="status">${same ? 'That matches the plan. ✓' : 'That is not the planned position, so the plan below (markers and days) and the target shape were updated.'}` +
     `${notes.length ? ' ' + notes.join(' ') : ''}</p>` +
     `<div class="actions small"><button type="button" class="secondary" id="banner-edit">Change</button>` +
@@ -480,7 +513,7 @@ function renderBanner() {
   $('#banner-edit').onclick = async () => {
     const res = await choosePose({ title: 'How is the pot placed today?', pose });
     if (!res) return;
-    planBanner.pose = { bottom: res.bottom, window: res.window };
+    planBanner.pose = copyPose(res);
     logToday(planBanner.pose, 'manual');
     renderPlanPage();
   };
@@ -536,12 +569,13 @@ function alternatives() {
   if (!s.altSeeds) s.altSeeds = [Math.floor(Math.random() * 1e9), Math.floor(Math.random() * 1e9)];
   const from = altStart();
   return s.altSeeds.map((seed) => {
-    const plan = alternativePlan(pot, s.plan, from, seed);
+    const plan = alternativePlan(pot, s.plan, from, seed, { log: s.log, growth: s.growth });
     return { plan, from, shape: targetShape(pot, plan, s.log, s.growth) };
   });
 }
 
 async function renderAlternatives() {
+  if (page !== 'plan') return;
   const n = totalDays(state().plan);
   const card = $('#alt-card');
   card.hidden = altStart() >= n;
@@ -552,6 +586,7 @@ async function renderAlternatives() {
   for (let i = 0; i < alts.length; i++) {
     const { plan, from, shape: s } = alts[i];
     const v = await getViewer(`alt${i}`, `#alt-viewer-${i}`, { mini: true });
+    if (page !== 'plan') return;
     // Always the pot standing upright, so the shape of the plant is easy to see.
     v.setPose(poseTransform(pot, defaultPose(pot)));
     v.setStem({ points: s.points, upto: s.dayEnds[t], ghost: s.points, ghostDayEnds: s.dayEnds, today: t + 1 });
@@ -608,6 +643,7 @@ async function setPretendDay(d, { newAlternatives = false } = {}) {
 
 async function renderPlanPage(keepDay = false) {
   const v = await getViewer('plan', '#viewer');
+  if (page !== 'plan') return; // another page was opened while the model loaded
   const n = totalDays(state().plan);
   renderTimeControl();
   const slider = $('#day-slider');
@@ -629,9 +665,10 @@ async function editStep(index, start) {
   const newDays = Math.max(1, res.days);
   const before = days.slice(0, start);
   const after = days.slice(endOld + 1);
-  const mid = Array.from({ length: newDays }, () => ({ bottom: res.bottom, window: res.window }));
+  const mid = Array.from({ length: newDays }, () => copyPose(res));
   state().plan = compressDays([...before, ...mid, ...after]);
   state().days = totalDays(state().plan);
+  keepPlanFree(Math.max(start + newDays, today() + 1));
   recompute();
   save();
   renderHeader();
@@ -647,7 +684,7 @@ function fillSetupForm() {
 }
 
 function regenerate() {
-  state().plan = generatePlan(pot, state().seed, { days: state().days });
+  state().plan = generatePlan(pot, state().seed, { days: state().days, growth: state().growth });
   state().log = {};
   state().altSeeds = null;
 }
@@ -659,6 +696,24 @@ function fillSettings() {
 }
 
 // ---------------------------------------------------------------------------
+// Tests: which pot (the grow plan keeps its own pot)
+// ---------------------------------------------------------------------------
+
+function renderPotSwitch() {
+  $('#test-pot').hidden = !TEST_PAGES.includes(page);
+  document.querySelectorAll('#test-pot button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.pot === tests().pot)));
+}
+
+/** Each pot keeps its own test rounds, so switching never loses pictures. */
+async function chooseTestPot(name) {
+  if (name === tests().pot) return;
+  switchTestPot(tests(), name);
+  paintFramed = followFramed = false;
+  save();
+  await show(page);
+}
+
+// ---------------------------------------------------------------------------
 // Test 1: collect
 // ---------------------------------------------------------------------------
 
@@ -666,7 +721,7 @@ function positionsList(el, positions, { extra, onRemove } = {}) {
   el.innerHTML = '';
   positions.forEach((p, i) => {
     const li = document.createElement('li');
-    li.innerHTML = `<span class="num">${i + 1}</span>${poseHtml(p, 30)}<span class="extra">${extra ? extra(p, i) : ''}</span>`;
+    li.innerHTML = `<span class="num">${i + 1}</span>${poseHtml(p, 30)}<span class="measured">${measuredText(p, true)}</span><span class="extra">${extra ? extra(p, i) : ''}</span>`;
     if (onRemove) {
       const b = document.createElement('button');
       b.type = 'button';
@@ -696,6 +751,7 @@ async function renderCollect() {
   if (c.done) {
     cameras.collect?.stop();
     const v = await getViewer('collect', '#collect-viewer');
+  if (page !== 'collect') return;
     const { days, shape: s } = simulatePositions(pot, c.positions, state().growth, c.daysPerPosition);
     const slider = $('#collect-slider');
     slider.max = days.length - 1;
@@ -734,6 +790,7 @@ let paintFramed = false;
 async function renderPaintViewer() {
   const p = tests().paint;
   const v = await getViewer('paint', '#paint-viewer');
+  if (page !== 'paint') return;
   const { days, shape: s } = simulatePositions(pot, p.positions, state().growth);
   v.setPose(poseTransform(pot, days.at(-1) || defaultPose(pot)));
   v.setStem({ points: s.points });
@@ -797,8 +854,9 @@ function currentFollow() {
 }
 
 async function renderFollow() {
-  const { f, target, positions, user } = currentFollow();
   const v = await getViewer('follow', '#follow-viewer');
+  if (page !== 'follow') return;
+  const { f, target, positions, user } = currentFollow();
   const doneDays = user.days.length;
   const step = positions.length;
   const finished = step >= target.plan.length;
@@ -842,7 +900,7 @@ async function renderFollow() {
   positionsList($('#follow-list'), positions, {
     extra: (p, i) => {
       const t = target.plan[i];
-      const same = t.bottom === p.bottom && t.window === p.window;
+      const same = samePose(t, p);
       return `<span class="lbl">${p.days} days</span><span class="${same ? 'ok' : 'off'}">${same ? '✓ as target' : '✗ differs'}</span>`;
     },
     onRemove: (i) => {
@@ -934,8 +992,9 @@ async function switchProfile(id) {
   profile = activeProfile(store);
   planBanner = null;
   paintFramed = followFramed = false;
-  await usePot(state().pot);
+  usePot(state().pot);
   if (!state().plan) regenerate();
+  else keepPlanFree(today() + 1);
   recompute();
   save();
   fillSetupForm();
@@ -971,6 +1030,8 @@ async function show(name) {
   document.querySelectorAll('.page').forEach((el) => (el.hidden = el.dataset.page !== page));
   document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('active', a.dataset.page === page));
   document.querySelector('.tabs a.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  usePot(TEST_PAGES.includes(page) ? tests().pot : state().pot);
+  renderPotSwitch();
   for (const [key, cam] of Object.entries(cameras)) if (key !== page) cam.stop();
   renderHeader();
   if (page === 'home') {
@@ -990,13 +1051,15 @@ async function show(name) {
   }
 }
 
-async function usePot(name) {
-  pot = await loadPot(name);
+function usePot(name) {
+  pot = allPots[name];
 }
 
 async function init() {
-  await usePot(state().pot);
+  await Promise.all(Object.keys(POTS).map(async (name) => (allPots[name] = await loadPot(name))));
+  usePot(state().pot);
   if (!state().plan) regenerate();
+  else keepPlanFree(today() + 1); // plans of earlier versions could go through the table
   recompute();
   save();
   fillSetupForm();
@@ -1043,6 +1106,7 @@ async function init() {
   // Settings
   $('#set-light').addEventListener('change', async (e) => {
     state().growth.light = e.target.value;
+    keepPlanFree(today() + 1);
     recompute();
     save();
     await renderPlanPage();
@@ -1096,10 +1160,10 @@ async function init() {
     for (const k of ['maxLengthMm', 'growthRate', 'gravitropism', 'phototropism']) s.growth[k] = Number(f[k].value);
     if (potChanged) {
       s.pot = f.pot.value;
-      await usePot(s.pot);
-      tests().follow.positions = [];
+      usePot(s.pot);
     }
     if (potChanged || daysChanged) regenerate();
+    else keepPlanFree(today() + 1);
     recompute();
     save();
     renderHeader();
@@ -1123,6 +1187,9 @@ async function init() {
     renderHeader();
     await renderPlanPage();
   });
+
+  // Tests
+  document.querySelectorAll('#test-pot button').forEach((b) => b.addEventListener('click', () => chooseTestPot(b.dataset.pot)));
 
   // Test 1
   $('#collect-days').addEventListener('change', (e) => {

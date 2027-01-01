@@ -21,11 +21,6 @@ export const MARKER_BITS = {
   102: '1110110101001111',
 };
 
-// js-aruco2 numbers the codes of a dictionary 0, 1, 2, ..., so the dictionary
-// holds only the ids we use and DETECT_IDS maps its index back to the real id.
-const DETECT_IDS = Object.keys(MARKER_BITS).map(Number);
-const DICT_NAME = 'FBP_4X4';
-
 /** SVG markup for marker `id` (6x6 cells: black border + 4x4 bits) with a white margin. */
 export function markerSvg(id, size = 48) {
   const bits = MARKER_BITS[id];
@@ -43,68 +38,41 @@ export function markerSvg(id, size = 48) {
   );
 }
 
-/** Register the dictionary with js-aruco2 (vendor/js-aruco2). */
-export function registerDictionary(AR) {
-  AR.DICTIONARIES[DICT_NAME] = {
-    nBits: 16,
-    tau: 2,
-    codeList: DETECT_IDS.map((id) => parseInt(MARKER_BITS[id], 2)),
-  };
-}
-
-// js-aruco2 is tuned for small webcam frames, so phone photos are scanned at
-// a few reduced sizes and threshold window sizes, and the results merged.
-export const PASSES = [
-  { width: 320, kernel: 4 },
+// js-aruco2 is tuned for small webcam frames, so pictures are scanned at a few
+// reduced sizes and threshold window sizes.
+/** Passes for outlines (findQuads) in a still picture and in the live preview. */
+export const QUAD_PASSES = [
   { width: 480, kernel: 4 },
   { width: 480, kernel: 8 },
-  { width: 640, kernel: 8 },
-  { width: 800, kernel: 8 },
+  { width: 800, kernel: 6 },
+  { width: 800, kernel: 12 },
+  { width: 1100, kernel: 10 },
 ];
-
-/** One or two quick passes for the live camera preview. */
-export const LIVE_PASSES = [
-  { width: 480, kernel: 4 },
-  { width: 480, kernel: 8 },
+export const LIVE_QUAD_PASSES = [
+  { width: 640, kernel: 5 },
+  { width: 640, kernel: 10 },
 ];
 
 /**
- * Find markers in a photo.
- * `getPixels(width)` must return { width, height, data } (RGBA) of the photo
- * scaled to that width. `fullWidth` is the original width; corners are
- * returned in original pixel coordinates.
- * `validIds` limits the ids reported (default: all known markers).
- * Scanning stops early once `enough(foundMap)` is true.
+ * Four-sided outlines in the picture (original pixel coordinates), whatever is
+ * inside them. Used by pose3d.js, which works out which marker each could be.
  */
-export function detectMarkers(AR, CV, getPixels, fullWidth, validIds, { passes = PASSES, enough } = {}) {
-  if (!AR.DICTIONARIES[DICT_NAME]) registerDictionary(AR);
-  const done = enough || ((found) => found.size >= 3);
-  const found = new Map();
+export function findQuads(AR, CV, getPixels, fullWidth, { passes = QUAD_PASSES } = {}) {
+  const det = new AR.Detector();
+  const quads = [];
+  let last = null;
   for (const pass of passes) {
     const width = Math.min(pass.width, fullWidth);
-    const img = getPixels(width);
-    const det = new AR.Detector({ dictionaryName: DICT_NAME, maxHammingDistance: 1 });
-    CV.grayscale(img, det.grey);
-    CV.adaptiveThreshold(det.grey, det.thres, pass.kernel, 7);
-    det.contours = CV.findContours(det.thres, det.binary);
-    let cands = det.findCandidates(det.contours, img.width * 0.01, 0.05, 10);
-    cands = det.clockwiseCorners(cands);
-    cands = det.notTooNear(cands, 10);
+    if (last?.width !== width) last = { width, img: getPixels(width) };
+    CV.grayscale(last.img, det.grey);
+    CV.adaptiveThreshold(det.grey, det.thres, pass.kernel, pass.threshold ?? 7);
+    const contours = CV.findContours(det.thres, det.binary);
     const f = fullWidth / width;
-    for (const raw of det.findMarkers(det.grey, cands, 49)) {
-      const m = { ...raw, id: DETECT_IDS[raw.id] };
-      if (validIds && !validIds.includes(m.id)) continue;
-      const prev = found.get(m.id);
-      if (!prev || m.hammingDistance < prev.hammingDistance || (m.hammingDistance === prev.hammingDistance && width > prev.width)) {
-        found.set(m.id, {
-          id: m.id,
-          hammingDistance: m.hammingDistance,
-          width,
-          corners: m.corners.map((c) => ({ x: c.x * f, y: c.y * f })),
-        });
-      }
+    for (const eps of [0.05, 0.08]) {
+      const cands = det.clockwiseCorners(det.findCandidates(contours, width * 0.02, eps, 6));
+      // Contour pixels are whole numbers; +0.5 is the middle of the pixel.
+      for (const c of cands) quads.push(c.map((p) => ({ x: (p.x + 0.5) * f, y: (p.y + 0.5) * f })));
     }
-    if (done(found)) break;
   }
-  return [...found.values()].sort((a, b) => a.id - b.id);
+  return quads;
 }

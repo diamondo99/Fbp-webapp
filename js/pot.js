@@ -6,11 +6,15 @@
 //
 // A "pose" says how the pot sits on the table:
 //   { bottom: <marker id of the face on the table>,
-//     window: <marker id of the face turned towards the window> }
+//     window: <marker id of the face turned towards the window>,
+//     R: <optional, rotation pot -> world measured from a picture> }
+// Plans use only bottom + window (exactly flat, that face straight to the
+// markers). A picture adds R, which then decides; bottom and window are the
+// nearest faces, for showing and comparing.
 
 import {
   add, sub, scale, dot, cross, normalize, mean, matVec, matMul,
-  rotationBetween, rotZ, solve,
+  rotationBetween, rotZ, solve, norm,
 } from './vec.js';
 
 export const POTS = {
@@ -68,6 +72,22 @@ export function buildPot(name, json) {
     center: add(solidCenter, scale(openNormal, inradius)),
   };
 
+  // Corners of the solid: points where three face planes meet and that are
+  // inside all other planes. Needed to put a tilted pot on the table.
+  const normals = [...faces.map((f) => f.normal), openNormal];
+  const vertices = [];
+  for (let i = 0; i < normals.length; i++) {
+    for (let j = i + 1; j < normals.length; j++) {
+      for (let k = j + 1; k < normals.length; k++) {
+        if (Math.abs(dot(normals[i], cross(normals[j], normals[k]))) < 0.05) continue;
+        const v = solve([normals[i], normals[j], normals[k]], [inradius, inradius, inradius]);
+        if (normals.some((n) => dot(n, v) > inradius + 0.05)) continue;
+        const p = add(solidCenter, v);
+        if (!vertices.some((q) => norm(sub(p, q)) < 0.5)) vertices.push(p);
+      }
+    }
+  }
+
   const byId = new Map(faces.map((f) => [f.id, f]));
   const defaultBottom = faces.reduce((best, f) => (dot(f.normal, DOWN) > dot(best.normal, DOWN) ? f : best)).id;
 
@@ -78,7 +98,10 @@ export function buildPot(name, json) {
     solidCenter,
     inradius,
     opening,
+    vertices,
     markerSizeMm: json.marker_size_mm,
+    quietMarginMm: json.quiet_margin_mm ?? 1, // white edge around the black square
+    grooveMm: json.trench_width_mm ?? 1, // groove around that edge
     defaultBottom,
     ids: faces.map((f) => f.id).sort((a, b) => a - b),
   };
@@ -117,6 +140,13 @@ export function defaultPose(pot) {
  * the origin and resting on Z = 0.
  */
 export function poseTransform(pot, pose, windowDir = [1, 0, 0]) {
+  if (pose.R) {
+    // Measured from a picture: world +X is towards the markers / window.
+    const R = matMul(rotZ(Math.atan2(windowDir[1], windowDir[0])), pose.R);
+    const c = matVec(R, pot.solidCenter);
+    const low = Math.min(...pot.vertices.map((v) => matVec(R, v)[2]));
+    return makeTransform(R, [-c[0], -c[1], -low]);
+  }
   let R = tiltRotation(pot, pose.bottom);
   if (pose.window != null && pot.byId.has(pose.window)) {
     const w = matVec(R, pot.byId.get(pose.window).normal);
@@ -124,6 +154,10 @@ export function poseTransform(pot, pose, windowDir = [1, 0, 0]) {
     R = matMul(rotZ(yaw), R);
   }
   const c = matVec(R, pot.solidCenter);
-  const t = [-c[0], -c[1], pot.inradius - c[2]];
-  return { R, t, apply: (p) => add(matVec(R, p), t), rotate: (v) => matVec(R, v) };
+  return makeTransform(R, [-c[0], -c[1], pot.inradius - c[2]]);
 }
+
+const makeTransform = (R, t) => ({ R, t, apply: (p) => add(matVec(R, p), t), rotate: (v) => matVec(R, v) });
+
+/** Only the placement part of a log entry, step or position. */
+export const copyPose = (p) => (p.R ? { bottom: p.bottom, window: p.window, R: p.R } : { bottom: p.bottom, window: p.window });

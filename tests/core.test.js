@@ -81,7 +81,7 @@ test('the log overrides the plan and shows up as a deviation', () => {
   const other = { bottom: 10, window: windowFaces(dodeca, 10)[0] };
   const log = { 0: { ...expandPlan(plan)[0], source: 'manual' }, 4: { ...other, source: 'photo' } };
   assert.deepEqual(effectiveDays(plan, log)[4], other);
-  assert.deepEqual(deviations(plan, log), expandPlan(plan)[4].bottom === 10 ? [] : [4]);
+  assert.deepEqual(deviations(plan, log), expandPlan(plan)[4].bottom === 10 && expandPlan(plan)[4].window === other.window ? [] : [4]);
 });
 
 test('setDays changes a range of days', () => {
