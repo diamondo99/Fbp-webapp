@@ -223,8 +223,11 @@
       </section>
       <section class="card">
         <h3 id="follow-step"></h3>
+        <div class="hint-row" id="follow-hint-row">
+          <button type="button" id="follow-hint-show" class="secondary" aria-controls="follow-hint">Show hint</button>
+          <label class="check">Every step <input type="checkbox" id="follow-hint-toggle"></label>
+        </div>
         <div id="follow-hint" class="instruction" hidden></div>
-        <label class="check"><input type="checkbox" id="follow-hint-toggle"> Show a hint for this step</label>
         <div id="follow-camera"></div>
         <ol id="follow-list" class="positions"></ol>
         <div class="actions">
