@@ -268,10 +268,10 @@
         <p id="photo-warn" class="status warn" hidden></p>
         <p id="photo-text" class="status"></p>
       </div>
-      <h3>Face on the table</h3>
-      <div id="bottom-picker" class="picker"></div>
-      <h3 id="side-heading">Face towards the paper markers</h3>
-      <div id="window-picker" class="picker"></div>
+      <canvas id="pose-viewer" tabindex="0" role="application" aria-describedby="pose-help"
+        aria-label="3D model of the pot. Left and right arrow keys turn it, up and down tip it onto another face."></canvas>
+      <p class="hint" id="pose-help">Drag sideways to turn the pot. Drag up or down to tip it onto another face. You look from the side of the paper markers.</p>
+      <div id="pose-readout" class="instruction" aria-live="polite"></div>
       <div id="days-row">
         <label>Days <input id="pose-days" type="number" min="1" max="30" value="3"></label>
       </div>

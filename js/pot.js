@@ -7,10 +7,11 @@
 // A "pose" says how the pot sits on the table:
 //   { bottom: <marker id of the face on the table>,
 //     window: <marker id of the face turned towards the window>,
-//     R: <optional, rotation pot -> world measured from a picture> }
-// Plans use only bottom + window (exactly flat, that face straight to the
-// markers). A picture adds R, which then decides; bottom and window are the
-// nearest faces, for showing and comparing.
+//     R: <optional, rotation pot -> world> }
+// Generated plans use only bottom + window (exactly flat, that face straight
+// to the markers). A picture, or turning the pot by hand in the 3D picker, adds
+// R, which then decides; bottom and window are the nearest faces, for showing
+// and comparing.
 
 import {
   add, sub, scale, dot, cross, normalize, mean, matVec, matMul,
@@ -141,7 +142,7 @@ export function defaultPose(pot) {
  */
 export function poseTransform(pot, pose, windowDir = [1, 0, 0]) {
   if (pose.R) {
-    // Measured from a picture: world +X is towards the markers / window.
+    // Measured or set by hand: world +X is towards the markers / window.
     const R = matMul(rotZ(Math.atan2(windowDir[1], windowDir[0])), pose.R);
     const c = matVec(R, pot.solidCenter);
     const low = Math.min(...pot.vertices.map((v) => matVec(R, v)[2]));
