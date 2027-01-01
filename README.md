@@ -10,8 +10,10 @@ The app:
    "days 3–5: rest on this marker, turn that marker towards the window".
    Faces are shown as their ArUco markers, never as numbers.
 2. **Shows the shape in 3D** inside the real pot model (`.glb`), day by day.
-3. **Lets the user change the plan.** Tap a step to pick other faces or
-   another number of days.
+3. **Lets the user change the plan.** Tap a step to get a 3D model of the pot.
+   Drag sideways to turn it to any angle, or up and down to tip it over; it
+   always drops flat onto the nearest face. The number of days can be changed
+   there too.
 4. **Follows what actually happened.** Each day the user taps *Done*,
    picks the faces they actually used, or takes a photo. If the pot was placed
    differently, the target shape changes to match. The app does not try to
@@ -103,6 +105,7 @@ This needs Node 18 or later. The photo tests also need Python 3 with Pillow
 | `js/modes.js` | The three test modes (no user interface). |
 | `js/store.js` | Profiles in browser storage. |
 | `js/viewer.js` | three.js view of the pot and the stem. |
+| `js/posepicker.js` | Choosing a position by turning the pot in 3D: free turning about the vertical, and the nearest face drops flat on the table. Used for plan steps, "I placed it differently" and the picture check. |
 | `js/app.js` | The pages and the user interface. |
 | `assets/pots/` | The pot models and marker positions, copied from the design folder. |
 | `tools/blender/` | The Blender scripts that made the models and JSON files. |

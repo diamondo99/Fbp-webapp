@@ -1,7 +1,7 @@
 // User interface: pages (home, grow plan, three test modes, profiles), the
 // live camera, and the 3D views. Data is kept per profile in localStorage.
 
-import { loadPot, POTS, allowedBottoms, windowFaces, poseTransform, defaultPose, copyPose } from './pot.js';
+import { loadPot, POTS, poseTransform, defaultPose, copyPose } from './pot.js';
 import { measuredAngles } from './orientation.js';
 import {
   generatePlan, totalDays, expandPlan, effectiveDays, deviations, targetShape,
@@ -9,6 +9,7 @@ import {
 } from './planner.js';
 import { markerSvg } from './aruco.js';
 import { PotViewer } from './viewer.js';
+import { PosePicker } from './posepicker.js';
 import { mountCamera } from './camera.js';
 import { analyzePicture, drawPreview } from './photo.js';
 import { simulatePositions, followTarget, followPositions, matchScore } from './modes.js';
@@ -65,7 +66,7 @@ function poseHtml(pose, size = 36) {
   );
 }
 
-/** How a picture measured the pot, in words; empty when it was not measured. */
+/** How far the pot is turned and tilted, in words; empty for a position straight from a generated plan. */
 function measuredText(pose, short = false) {
   const m = measuredAngles(pot, pose);
   if (!m) return '';
@@ -74,7 +75,7 @@ function measuredText(pose, short = false) {
   const way = turn === 0 ? '' : m.turnDeg > 0 ? 'anticlockwise' : 'clockwise';
   const tiltText = tilt ? `, tilted ${tilt}°` : '';
   if (short) return `${turn ? `${turn}° ${m.turnDeg > 0 ? '↺' : '↻'}` : 'straight'}${tiltText}`;
-  return `Measured: that marker points ${turn ? `${turn}° ${way} of` : 'straight at'} ${sideText()}${tiltText}.`;
+  return `That marker points ${turn ? `${turn}° ${way} of` : 'straight at'} ${sideText()}${tiltText}.`;
 }
 const isTilted = (pose) => (measuredAngles(pot, pose)?.tiltDeg ?? 0) > 0.5;
 
@@ -112,29 +113,17 @@ async function getViewer(key, canvasSel, options) {
 // Pose dialog (edit a step, log today, confirm a picture)
 // ---------------------------------------------------------------------------
 
-function fillPicker(el, ids, selected, enabledIds, onPick) {
-  el.innerHTML = '';
-  for (const id of ids) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.innerHTML = markerSvg(id, 44);
-    b.setAttribute('aria-pressed', String(id === selected));
-    b.disabled = enabledIds && !enabledIds.includes(id);
-    b.addEventListener('click', () => onPick(id));
-    el.appendChild(b);
-  }
-}
+let posePicker = null;
 
-/** Resolves with { bottom, window, days } or null. */
+/** Resolves with { bottom, window, R?, days } or null. */
 function choosePose({ title, pose, days, showDays, photo }) {
   const dialog = $('#pose-dialog');
   $('#pose-title').textContent = title;
   $('#days-row').hidden = !showDays;
-  $('#side-heading').textContent = `Face towards ${sideText()}`;
   $('#pose-days').value = days || 1;
   $('#photo-result').hidden = !photo;
   $('#pose-cancel').textContent = photo ? 'Retake' : 'Cancel';
-  $('#pose-save').textContent = photo && photo.res.quality.level === 'bad' ? 'Use the faces I picked' : 'Save';
+  $('#pose-save').textContent = photo && photo.res.quality.level === 'bad' ? 'Use this position' : 'Save';
   if (photo) {
     drawPreview($('#photo-canvas'), photo.canvas, photo.res.detections);
     const level = photo.res.quality.level;
@@ -142,34 +131,37 @@ function choosePose({ title, pose, days, showDays, photo }) {
     warn.hidden = level === 'ok';
     warn.textContent =
       level === 'bad'
-        ? `⚠ Not enough of the ArUco markers could be read to check the position of the pot. ${photo.res.quality.message} Retake the picture, or pick the faces yourself below.`
+        ? `⚠ Not enough of the ArUco markers could be read to check the position of the pot. ${photo.res.quality.message} Retake the picture, or turn the pot below to how it really stands.`
         : level === 'partial'
-          ? `⚠ The paper markers (101 and 102) could not be read, so the face towards ${sideText()} is a guess. Check it below.`
+          ? `⚠ The paper markers (101 and 102) could not be read, so the face towards ${sideText()} is a guess. Check it below, and turn the pot if it is wrong.`
           : '';
     $('#photo-text').textContent = photo.res.notes.filter((n) => !/paper markers were not found/.test(n)).join(' ');
   }
-  let current = copyPose(pose); // keeps the measured turn until another face is picked
-  const bottoms = allowedBottoms(pot, -1); // the user may do anything; the plan only proposes safe ones
-  const draw = () => {
-    fillPicker($('#bottom-picker'), pot.ids, current.bottom, bottoms, (id) => {
-      if (id !== current.bottom) delete current.R;
-      current.bottom = id;
-      const w = windowFaces(pot, id);
-      if (!w.includes(current.window)) current.window = w[0];
-      draw();
-    });
-    fillPicker($('#window-picker'), pot.ids, current.window, windowFaces(pot, current.bottom), (id) => {
-      if (id !== current.window) delete current.R;
-      current.window = id;
-      draw();
-    });
+  let current = copyPose(pose); // stays exactly the same until the pot is moved
+  const showPose = (p) => {
+    current = p;
+    $('#pose-readout').innerHTML =
+      `${poseHtml(p, 40)}<span class="hint">${measuredText(p) || `That marker points straight at ${sideText()}.`}</span>`;
   };
-  draw();
+  showPose(current);
+  posePicker ??= new PosePicker($('#pose-viewer'));
+  posePicker.onChange = showPose;
+  dialog.returnValue = ''; // closing with Escape would otherwise repeat the last answer
   dialog.showModal();
+  dialog.scrollTop = 0;
+  getViewer('pose', '#pose-viewer').then((v) => {
+    if (!dialog.open) return;
+    v.setFaceMarkers(pot);
+    v.framePicker();
+    posePicker.start(v, pot, current);
+  });
   return new Promise((resolve) => {
     dialog.addEventListener(
       'close',
-      () => resolve(dialog.returnValue === 'save' ? { ...current, days: Number($('#pose-days').value) } : null),
+      () => {
+        posePicker.stop();
+        resolve(dialog.returnValue === 'save' ? { ...current, days: Number($('#pose-days').value) } : null);
+      },
       { once: true },
     );
   });
@@ -221,7 +213,7 @@ function renderToday() {
   const step = stepAt(state().plan, t);
   const daysLeft = step.start + state().plan[step.index].days - t;
   title.textContent = `Today, day ${t}`;
-  instr.innerHTML = `Rest the pot on ${markerSvg(planned.bottom, 44)} and turn ${markerSvg(planned.window, 44)} towards ${sideText()}.`;
+  instr.innerHTML = `Rest the pot on ${markerSvg(planned.bottom, 44)} and turn ${markerSvg(planned.window, 44)} towards ${sideText()}.${planned.R ? ` <span class="hint">${measuredText(planned)}</span>` : ''}`;
   const logged = state().log[t];
   if (logged) {
     const same = !logged.planned && logged.bottom === planned.bottom && logged.window === planned.window;
@@ -548,7 +540,7 @@ function renderPlanList() {
       `<span class="days">Day ${start}${end > start ? `–${end}` : ''}</span>` +
       `<span><span class="lbl">table</span>${markerSvg(step.bottom, 36)}</span>` +
       `<span><span class="lbl">${sideWord()}</span>${markerSvg(step.window, 36)}</span>` +
-      tag;
+      `<span class="end"><span class="measured">${measuredText(step, true)}</span>${tag}</span>`;
     const stepStart = start;
     li.addEventListener('click', () => editStep(i, stepStart));
     list.appendChild(li);

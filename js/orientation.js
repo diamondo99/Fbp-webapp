@@ -7,7 +7,7 @@
 // taken from somewhat above, so "down" is down in the picture, tilted away
 // from the camera by `cameraPitchDeg`.
 
-import { dot, matVec, matMul, transpose, rotationBetween, rotZ } from './vec.js';
+import { cross, dot, matVec, matMul, transpose, rotationBetween, rotZ, axisAngle } from './vec.js';
 import { windowFaces, DOWN } from './pot.js';
 
 export const DEFAULT_CAMERA_PITCH_DEG = 35;
@@ -67,13 +67,44 @@ export function measurePlacement(pot, potPose, sheetPose, { markers = 2 } = {}) 
   const flat = tiltDeg < (markers > 1 ? FLAT_DEG : FLAT_DEG_ONE_MARKER);
   if (flat) R = matMul(rotationBetween(matVec(R, pot.byId.get(bottom).normal), DOWN), R);
 
+  return { bottom, ...sideFace(pot, R, bottom), R, tiltDeg, flat };
+}
+
+/** The face turned most towards the markers, and how far it is off. */
+function sideFace(pot, R, bottom) {
   let window = null;
   let turnDeg = Infinity;
   for (const id of windowFaces(pot, bottom)) {
     const t = turnFromMarkers(pot, R, id);
     if (Math.abs(t) < Math.abs(turnDeg)) [window, turnDeg] = [id, t];
   }
-  return { bottom, window, R, turnDeg, tiltDeg, flat };
+  return { window, turnDeg };
+}
+
+// Turning the pot by hand in the 3D picker (posepicker.js). The camera there
+// looks from the markers' side (+X), so right in the picture is +Y.
+
+const DEG_PER_PX = 0.6;
+const rad = (d) => (d * Math.PI) / 180;
+
+/** Dragged `px` to the right: turn about the vertical. */
+export const turnDrag = (R, px) => matMul(rotZ(rad(px * DEG_PER_PX)), R);
+/** Dragged `px` down: the front of the pot tips down. */
+export const tipDrag = (R, px) => matMul(axisAngle([0, 1, 0], rad(px * DEG_PER_PX)), R);
+
+/**
+ * The shortest way to put the pot down flat from rotation R: turn by `angle`
+ * (radians) about `axis`, which gives the new R. Never lands on the opening.
+ */
+export function dropOnFace(pot, R) {
+  const normal = matVec(R, pot.byId.get(rankFaces(pot, R, DOWN)[0].id).normal);
+  return { axis: cross(normal, DOWN), angle: rad(angle(dot(normal, DOWN))), R: matMul(rotationBetween(normal, DOWN), R) };
+}
+
+/** The pose { bottom, window, R } of a pot that stands flat with rotation R. */
+export function placementOf(pot, R) {
+  const bottom = rankFaces(pot, R, DOWN)[0].id;
+  return { bottom, window: sideFace(pot, R, bottom).window, R };
 }
 
 /** For a saved pose: { turnDeg, tiltDeg } from its measured rotation, or null. */

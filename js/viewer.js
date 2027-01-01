@@ -90,6 +90,23 @@ function tube(pts, radius, colors) {
   return out;
 }
 
+const faceMaterials = new Map(); // marker id -> material, shared by all pots
+
+/** The printed marker of one face as a flat square with its white edge, just above the surface. */
+function faceMarker(pot, face) {
+  if (!faceMaterials.has(face.id)) faceMaterials.set(face.id, new THREE.MeshBasicMaterial({ map: markerTexture(face.id) }));
+  const edge = pot.quietMarginMm / pot.markerSizeMm; // white edge, in marker sizes
+  const P = face.corners.flatMap((c) =>
+    toThree(c.map((x, i) => face.center[i] + (x - face.center[i]) * (1 + 2 * edge) + face.normal[i] * 0.4)).toArray());
+  const lo = 0.125 - 0.75 * edge; // in the texture the black square goes from 1/8 to 7/8
+  const hi = 1 - lo;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute([lo, hi, hi, hi, hi, lo, lo, lo], 2));
+  geo.setIndex([0, 2, 1, 0, 3, 2]); // corners are clockwise seen from outside
+  return new THREE.Mesh(geo, faceMaterials.get(face.id));
+}
+
 function poseMatrix(T) {
   // M = C * [R | t] * C^-1, with C the axis change above.
   const C = new THREE.Matrix4().set(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1);
@@ -185,12 +202,14 @@ export class PotViewer {
     paper.receiveShadow = true;
     this.sheet.add(paper);
     const size = 40;
+    this.sheetMarkers = [];
     WINDOW_IDS.forEach((id, i) => {
       const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.MeshBasicMaterial({ map: markerTexture(id) }));
       m.rotation.x = -Math.PI / 2;
       m.rotation.z = Math.PI; // left side along the paper's edge, top towards 102, as printed
       m.position.set(A4_SHORT / 2 - size / 2 - 8, 0.6, (i ? 1 : -1) * 90);
       this.sheet.add(m);
+      this.sheetMarkers.push(m);
     });
     this.scene.add(this.sheet);
   }
@@ -314,6 +333,32 @@ export class PotViewer {
       }
     });
     this.potGroup.add(this.potMesh);
+  }
+
+  /** Draw the markers in black and white on the faces, to tell the faces apart. */
+  setFaceMarkers(pot) {
+    if (this.faceMarkers) {
+      this.potGroup.remove(this.faceMarkers);
+      this.faceMarkers.children.forEach((m) => m.geometry.dispose());
+    }
+    this.faceMarkers = new THREE.Group();
+    for (const f of pot.faces) this.faceMarkers.add(faceMarker(pot, f));
+    this.potGroup.add(this.faceMarkers);
+  }
+
+  /** Fixed view on the pot from the paper markers' side; dragging is left to the pose picker. */
+  framePicker() {
+    this.controls.enabled = false;
+    this.setLightMode('overhead'); // the sheet with the markers lies there in window mode too
+    this.lampShade.visible = this.lampBulb.visible = this.beam.visible = false;
+    // Close to the pot the real places of the paper markers fall outside the
+    // picture, so here they lie closer together, only to show the direction.
+    this.sheetMarkers.forEach((m, i) => m.position.setZ((i ? 1 : -1) * 38));
+    this.controls.target.set(20, 20, 0);
+    this.camera.position.set(210, 165, 0);
+    this.camera.near = 10;
+    this.camera.far = 2000;
+    this.camera.updateProjectionMatrix();
   }
 
   setPose(transform) {

@@ -120,7 +120,8 @@ a.button { text-decoration: none; }
 .plan li.current { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
 .plan li.past { opacity: 0.7; }
 .plan .days { font-size: 0.85rem; font-weight: 600; }
-.plan .tag { justify-self: end; font-size: 0.75rem; color: var(--muted); text-align: right; }
+.plan .end { justify-self: end; display: flex; flex-direction: column; align-items: flex-end; }
+.plan .tag { font-size: 0.75rem; color: var(--muted); text-align: right; }
 .plan .tag.warn { color: var(--warn); }
 .plan .lbl { font-size: 0.7rem; color: var(--muted); display: block; text-align: center; }
 form label { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; color: var(--muted); margin-top: 8px; }
@@ -141,14 +142,14 @@ dialog {
   background: var(--card); color: var(--text);
 }
 dialog::backdrop { background: rgb(0 0 0 / 0.45); }
-.picker { display: grid; grid-template-columns: repeat(auto-fill, minmax(56px, 1fr)); gap: 8px; }
-.picker button {
-  padding: 4px; min-height: 0; flex-direction: column; justify-content: center; gap: 2px;
-  background: transparent; border: 2px solid transparent;
+#pose-viewer {
+  display: block; width: 100%; aspect-ratio: 1 / 1; max-height: 55vh; border-radius: 10px;
+  background: var(--bg); touch-action: none; cursor: grab;
 }
-.picker button[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
-.picker button:disabled { opacity: 0.3; }
-.picker small { font-size: 0.7rem; color: var(--muted); font-weight: 400; }
+#pose-viewer:active { cursor: grabbing; }
+#pose-help { text-align: center; }
+#pose-readout { margin-top: 10px; min-height: 62px; flex-wrap: nowrap; }
+#pose-readout .hint { margin: 0; font-size: 0.85rem; }
 #photo-canvas { width: 100%; border-radius: 8px; }
 
 /* Camera ---------------------------------------------------------------- */
