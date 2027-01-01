@@ -883,9 +883,12 @@ async function renderFollow() {
       `Step ${step + 1} of ${target.plan.length}: days ${start}–${start + s.days - 1} (${s.days} days). Place the pot and take a picture.`;
     $('#follow-hint').innerHTML = `Hint: rest it on ${markerSvg(s.bottom, 36)} and turn ${markerSvg(s.window, 36)} to ${sideText()}.`;
   }
+  const hintShown = f.hint || !!f.hintOnce;
   $('#follow-hint-toggle').checked = f.hint;
-  $('#follow-hint').hidden = !f.hint || finished;
-  $('#follow-hint-toggle').closest('label').hidden = finished;
+  $('#follow-hint-show').textContent = hintShown ? 'Hide hint' : 'Show hint';
+  $('#follow-hint-show').setAttribute('aria-expanded', String(hintShown));
+  $('#follow-hint').hidden = !hintShown || finished;
+  $('#follow-hint-row').hidden = finished;
   $('#follow-camera').hidden = finished;
   if (finished) cameras.follow?.stop();
 
@@ -897,6 +900,7 @@ async function renderFollow() {
     },
     onRemove: (i) => {
       f.positions.splice(i); // later steps depend on this one
+      f.hintOnce = false;
       save();
       renderFollow();
     },
@@ -911,6 +915,7 @@ async function followPicture(canvas) {
   const r = await readPicture(canvas, fallback, $('#follow-camera .cam-note'));
   if (!r) return;
   f.positions.push(r.pose);
+  f.hintOnce = false; // the next step starts without its hint
   save();
   renderFollow();
   toast(`Step ${step + 1} saved`);
@@ -1223,18 +1228,25 @@ async function init() {
 
   // Test 3
   $('#follow-hint-toggle').addEventListener('change', (e) => {
-    tests().follow.hint = e.target.checked;
+    Object.assign(tests().follow, { hint: e.target.checked, hintOnce: false });
+    save();
+    renderFollow();
+  });
+  $('#follow-hint-show').addEventListener('click', () => {
+    const f = tests().follow;
+    const shown = f.hint || f.hintOnce;
+    Object.assign(f, { hint: false, hintOnce: !shown }); // hiding also turns "every step" off
     save();
     renderFollow();
   });
   $('#follow-new').addEventListener('click', () => {
-    Object.assign(tests().follow, { seed: Math.floor(Math.random() * 1e9), positions: [] });
+    Object.assign(tests().follow, { seed: Math.floor(Math.random() * 1e9), positions: [], hintOnce: false });
     followFramed = false;
     save();
     renderFollow();
   });
   $('#follow-clear').addEventListener('click', () => {
-    tests().follow.positions = [];
+    Object.assign(tests().follow, { positions: [], hintOnce: false });
     save();
     renderFollow();
   });

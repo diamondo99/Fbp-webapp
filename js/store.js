@@ -36,7 +36,7 @@ function newRounds() {
   return {
     collect: { daysPerPosition: 3, positions: [], done: false },
     paint: { positions: [] },
-    follow: { seed: newSeed(), days: 21, positions: [], hint: false },
+    follow: { seed: newSeed(), days: 21, positions: [], hint: false, hintOnce: false }, // hint: every step, hintOnce: this step only
   };
 }
 
