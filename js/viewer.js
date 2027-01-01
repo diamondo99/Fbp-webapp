@@ -48,6 +48,48 @@ function markerTexture(id) {
   return t;
 }
 
+// The target line is nearly as thick as the plant, but stays inside it.
+const STEM_RADIUS = 2.2;
+const TARGET_RADIUS = 1.9;
+const SIDES = 16; // with fewer sides the flat parts of the stem would cut into the target
+
+/** A closed tube through the points; `colors` gives one [r, g, b] per point. */
+function tube(pts, radius, colors) {
+  const curve = new THREE.CatmullRomCurve3(pts);
+  const rings = Math.max(8, pts.length * 2);
+  const geo = new THREE.TubeGeometry(curve, rings, radius, SIDES, false);
+  // Close the far end with a small point, so the tube does not look hollow.
+  const pos = geo.attributes.position;
+  const n = pos.count;
+  const tip = curve.getPointAt(1).addScaledVector(curve.getTangentAt(1), radius * 0.6);
+  const P = new Float32Array(pos.array.length + 3);
+  P.set(pos.array);
+  P.set([tip.x, tip.y, tip.z], n * 3);
+  const N = new Float32Array(P.length);
+  N.set(geo.attributes.normal.array);
+  N.set(curve.getTangentAt(1).toArray(), n * 3);
+  const index = [...geo.index.array];
+  const last = rings * (SIDES + 1);
+  for (let j = 0; j < SIDES; j++) index.push(last + j, n, last + j + 1);
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(P, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(N, 3));
+  out.setIndex(index);
+  if (colors) {
+    const linear = colors.map(([r, g, b]) => new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace).toArray());
+    const C = new Float32Array(P.length);
+    for (let i = 0; i <= rings; i++) {
+      // Ring i is at an even distance along the curve; find the point it belongs to.
+      const c = linear[Math.min(linear.length - 1, Math.round(curve.getUtoTmapping(i / rings) * (pts.length - 1)))];
+      for (let j = 0; j <= SIDES; j++) C.set(c, (i * (SIDES + 1) + j) * 3);
+    }
+    C.set(linear.at(-1), n * 3);
+    out.setAttribute('color', new THREE.BufferAttribute(C, 3));
+  }
+  geo.dispose();
+  return out;
+}
+
 function poseMatrix(T) {
   // M = C * [R | t] * C^-1, with C the axis change above.
   const C = new THREE.Matrix4().set(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1);
@@ -112,9 +154,7 @@ export class PotViewer {
     this.potGroup.matrixAutoUpdate = false;
     this.scene.add(this.potGroup);
     this.stemMaterial = new THREE.MeshStandardMaterial({ color: 0x3f8f3a, roughness: 0.6 });
-    this.ghostMaterial = new THREE.LineBasicMaterial({ vertexColors: true });
-    this.nextMaterial = new THREE.MeshBasicMaterial({ color: LINE_NEAR });
-    this.ghostPlainMaterial = new THREE.LineBasicMaterial({ color: 0x9aa59a, transparent: true, opacity: 0.8 });
+    this.ghostMaterial = new THREE.MeshBasicMaterial({ vertexColors: true });
 
     this.resize();
     new ResizeObserver(() => this.resize()).observe(canvas);
@@ -148,7 +188,7 @@ export class PotViewer {
     WINDOW_IDS.forEach((id, i) => {
       const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.MeshBasicMaterial({ map: markerTexture(id) }));
       m.rotation.x = -Math.PI / 2;
-      m.rotation.z = Math.PI / 2; // marker's top towards the pot
+      m.rotation.z = Math.PI; // left side along the paper's edge, top towards 102, as printed
       m.position.set(A4_SHORT / 2 - size / 2 - 8, 0.6, (i ? 1 : -1) * 90);
       this.sheet.add(m);
     });
@@ -261,8 +301,10 @@ export class PotViewer {
   }
 
   async setPotModel(url) {
-    if (this.potMesh) this.potGroup.remove(this.potMesh);
+    this.modelUrl = url;
     const gltf = await loadModel(url);
+    if (this.modelUrl !== url) return; // another pot was chosen in the meantime
+    if (this.potMesh) this.potGroup.remove(this.potMesh);
     this.potMesh = gltf.scene.clone(true);
     this.potMesh.traverse((o) => {
       if (o.isMesh) {
@@ -281,11 +323,12 @@ export class PotViewer {
 
   /**
    * Stem points (pot frame) up to `upto` (index), drawn as a green tube.
-   * `ghost`: the full target line. With `ghostDayEnds` and `today` only the
-   * growth of day `today` is bright red; it fades smoothly to dark blue.
+   * `ghost`: the full target, drawn as a slightly thinner tube so it stays
+   * inside the green one where both follow the same path. Only the growth of
+   * day `today` is bright red; it fades smoothly to dark blue.
    */
   setStem({ points, upto = points ? points.length - 1 : 0, ghost, ghostDayEnds, today }) {
-    for (const key of ['stem', 'ghost', 'nextTube']) {
+    for (const key of ['stem', 'ghost']) {
       if (this[key]) {
         this.potGroup.remove(this[key]);
         this[key].geometry.dispose();
@@ -294,32 +337,14 @@ export class PotViewer {
     }
     const pts = points ? points.slice(0, Math.max(2, upto + 1)).map(toThree) : [];
     if (pts.length >= 2) {
-      const curve = new THREE.CatmullRomCurve3(pts);
-      this.stem = new THREE.Mesh(new THREE.TubeGeometry(curve, Math.max(8, pts.length * 2), 2.2, 8, false), this.stemMaterial);
+      this.stem = new THREE.Mesh(tube(pts, STEM_RADIUS), this.stemMaterial);
       this.stem.castShadow = true;
       this.potGroup.add(this.stem);
     }
     if (ghost && ghost.length >= 2) {
-      const geo = new THREE.BufferGeometry().setFromPoints(ghost.map(toThree));
-      let mat = this.ghostPlainMaterial;
-      if (ghostDayEnds && today != null) {
-        const colors = new Float32Array(ghost.length * 3);
-        lineColors(ghost.length, ghostDayEnds, today).forEach((c, i) => colors.set(c, i * 3));
-        geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-        mat = this.ghostMaterial;
-      }
-      this.ghost = new THREE.Line(geo, mat);
+      const colors = lineColors(ghost.length, ghostDayEnds, today);
+      this.ghost = new THREE.Mesh(tube(ghost.map(toThree), TARGET_RADIUS, colors), this.ghostMaterial);
       this.potGroup.add(this.ghost);
-      // The day that grows next, as a thin bright red tube so it stands out.
-      if (ghostDayEnds && today != null && today >= 0 && today < ghostDayEnds.length) {
-        const a = today === 0 ? 0 : ghostDayEnds[today - 1];
-        const seg = ghost.slice(a, ghostDayEnds[today] + 1).map(toThree);
-        if (seg.length >= 2) {
-          const curve = new THREE.CatmullRomCurve3(seg);
-          this.nextTube = new THREE.Mesh(new THREE.TubeGeometry(curve, seg.length * 2, 1.3, 6, false), this.nextMaterial);
-          this.potGroup.add(this.nextTube);
-        }
-      }
     }
   }
 

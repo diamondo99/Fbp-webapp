@@ -29,6 +29,7 @@ Data is saved on the phone (browser storage), per profile.
 | **Home** | With the watering recorder on (Settings): a Watering box that must be filled in each day before the camera opens, or ticked "I will water after taking the picture". After a picture, a box for notes. |
 | **Home** | The project name (markers 0–10), the date and the day of the grow plan. A camera box (off until you press *Turn camera on*; the same button turns it off): the app checks the markers while you aim and warns when too few can be read. A good picture logs today's position and opens the grow plan. |
 | **Grow plan** | The 3D view (plant, the lamp above with its light cone, the A4 sheet, and the target line: only the part that grows next is bright red `#E82F17`, fading smoothly to dark blue `#0B054D`), the day slider, the plan steps, two **other grow plans** (small 3D views with *Change to this plan*), and *Setup and settings* (light: lamp above or window; watering recorder on/off). |
+| **Tests, top switch** | Choose the dodecahedron or the icosahedron for the three tests. Each pot keeps its own test rounds, and the grow plan keeps its own pot. |
 | **Test 1 · Collect** | Take any number of pictures; each position counts as 3 days (changeable). The plant is only shown after *Done*. |
 | **Test 2 · Paint** | Each picture adds a position with a days slider; the plant updates live. |
 | **Test 3 · Follow** | A target shape is given; take a picture per step to try to follow it. Shows a match score and an optional hint. |
@@ -91,9 +92,10 @@ This needs Node 18 or later. The photo tests also need Python 3 with Pillow
 |------|--------------|
 | `js/pot.js` | Reads `assets/pots/*_aruco_corners.json`: face normals, the opening, and how the pot sits for a pose (face on the table + face towards the window). |
 | `js/growth.js` | Stem simulation: logistic growth in length, with the tip turning up (gravitropism) and towards the window (phototropism). Stem already grown stays fixed to the pot. |
-| `js/planner.js` | Generates plans (seeded random, so a shape can be reproduced), merges the plan with the daily log, and computes the target shape. |
-| `js/aruco.js` | Draws markers as SVG and finds them in photos (pot ids 0–18 and window ids 101/102, using js-aruco2). |
-| `js/orientation.js` | Fits the pot's rotation to the markers found, picks the face on the table, and the face towards the window from markers 101/102. |
+| `js/planner.js` | Generates plans (seeded random, so a shape can be reproduced) in which the plant always has room: never through the table or back through the pot. Merges the plan with the daily log, and computes the target shape. |
+| `js/aruco.js` | Draws markers as SVG and finds four-sided outlines in pictures (using js-aruco2). |
+| `js/pose3d.js` | Finds the pot and the A4 sheet in a picture. The place of every marker on the pot is known, so one readable marker predicts where the others must be; all visible faces are then checked and lined up together. Works with rough prints, dark pots and faces seen from the side. |
+| `js/orientation.js` | How the pot stands: measured against the A4 sheet (exact turn, and tilt when it is propped up), or only the face on the table when the sheet is not in view. |
 | `js/colors.js` | The colours of the target line (bright red for the day that grows next, fading to blue). |
 | `js/photos.js` | Diary pictures, stored in the browser's IndexedDB. |
 | `js/photo.js` | Checks a live frame or a picture: enough markers or a warning, and the pose. |
@@ -115,14 +117,19 @@ This needs Node 18 or later. The photo tests also need Python 3 with Pillow
   photos from the user test.
 - **The plan starts upright** for 3 days so the sprout first grows out of the
   pot. After that it only uses faces where the opening does not point down
-  (6 of the 11 faces on the dodecahedron).
+  (6 of the 11 faces on the dodecahedron, 10 of 19 on the icosahedron), and only
+  when the plant as grown by then stays clear of the table.
 - **The window** is in one fixed direction. The pot's turn towards it is set
   by "face towards the window", which the user picks from the faces that
   point roughly sideways.
-- **Photos.** The photo must show at least two pot markers. The app assumes the
-  photo is upright and taken from somewhat above (about 35° down). The window
-  side comes from markers 101/102 (see *Demo setup*); without them the user
-  confirms it.
+- **Photos.** Taken pictures store the measured position, not the nearest
+  preset. With both paper markers in view the turn is exact to about a degree
+  or two. A pot that stands flat reads as up to 4° tilted in the project's own
+  photos, so below 8° the app takes it as flat; above that it keeps the tilt.
+  Without the paper the app assumes the photo is upright and taken from
+  somewhat above (about 35° down), and the user confirms the markers side.
+  The paper markers must be printed on one sheet as in `aruco.docx` (distance
+  between their centres 5.33 times their size).
 - **Plant shape from photos** is not built yet. Photos only give the pot
   position for now.
 

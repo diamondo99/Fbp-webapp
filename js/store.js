@@ -27,12 +27,26 @@ export function newPlanState(potName = 'dodecahedron', days = 28) {
   };
 }
 
-export function newTests() {
+export function newTests(pot = 'dodecahedron') {
+  return { pot, ...newRounds(), saved: {} };
+}
+
+/** The rounds of the three tests with one pot. */
+function newRounds() {
   return {
     collect: { daysPerPosition: 3, positions: [], done: false },
     paint: { positions: [] },
     follow: { seed: newSeed(), days: 21, positions: [], hint: false },
   };
+}
+
+/** Use another pot in the tests. The rounds of each pot are kept apart in `saved`. */
+export function switchTestPot(tests, name) {
+  if (name === tests.pot) return;
+  const { collect, paint, follow } = tests;
+  tests.saved[tests.pot] = { collect, paint, follow };
+  Object.assign(tests, newRounds(), tests.saved[name], { pot: name });
+  delete tests.saved[name];
 }
 
 export function newSettings() {
@@ -56,7 +70,7 @@ export function newProfile(name, plan = newPlanState()) {
     name,
     created: new Date().toISOString(),
     plan,
-    tests: newTests(),
+    tests: newTests(plan.pot),
     settings: newSettings(),
     watering: newWatering(),
     journal: [], // pictures from the home page: { id, date, time, day, pose, notes, watered, photo }
@@ -87,14 +101,17 @@ function fixPlanState(s) {
 }
 
 function fixProfile(p) {
-  const t = newTests();
+  const plan = fixPlanState(p.plan);
+  const t = newTests(plan.pot); // before version 5 the tests used the plan's pot
   return {
     ...p,
     settings: { ...newSettings(), ...p.settings },
     watering: { ...newWatering(), ...p.watering },
     journal: Array.isArray(p.journal) ? p.journal : [],
-    plan: fixPlanState(p.plan),
+    plan,
     tests: {
+      pot: POTS[p.tests?.pot] ? p.tests.pot : t.pot,
+      saved: p.tests?.saved || {},
       collect: { ...t.collect, ...p.tests?.collect },
       paint: { ...t.paint, ...p.tests?.paint },
       follow: { ...t.follow, ...p.tests?.follow },

@@ -8,14 +8,15 @@
 //    to place the pot to match it; picture i is the position for step i.
 
 import { simulate } from './growth.js';
+import { copyPose } from './pot.js';
 import { generatePlan, expandPlan, totalDays } from './planner.js';
 
-/** Positions [{ bottom, window, days? }] -> one pose per day. */
+/** Positions [{ bottom, window, R?, days? }] -> one pose per day. */
 export function positionDays(positions, defaultDays = 3) {
   const out = [];
   for (const p of positions) {
     const n = Math.max(1, Math.round(p.days ?? defaultDays));
-    for (let i = 0; i < n; i++) out.push({ bottom: p.bottom, window: p.window });
+    for (let i = 0; i < n; i++) out.push(copyPose(p));
   }
   return out;
 }
@@ -27,7 +28,7 @@ export function simulatePositions(pot, positions, growth, defaultDays = 3) {
 
 /** The target of the follow mode. */
 export function followTarget(pot, seed, days, growth) {
-  const plan = generatePlan(pot, seed, { days });
+  const plan = generatePlan(pot, seed, { days, growth });
   return { plan, total: totalDays(plan), shape: simulate(pot, expandPlan(plan), growth) };
 }
 

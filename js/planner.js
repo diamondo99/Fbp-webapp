@@ -8,8 +8,8 @@
 // "what actually happened" (the log) for past days plus the plan for the
 // rest. So when the user goes off plan, the target changes with them.
 
-import { allowedBottoms, windowFaces, defaultPose } from './pot.js';
-import { simulate } from './growth.js';
+import { allowedBottoms, windowFaces, defaultPose, copyPose } from './pot.js';
+import { simulate, startStem, growDays, stemBlocked } from './growth.js';
 
 /** Small seeded random generator (mulberry32), so a seed always gives the same plan. */
 export function rng(seed) {
@@ -32,27 +32,111 @@ export const DEFAULT_PLAN_OPTIONS = {
   uprightDays: 3, // GUESS: start upright so the sprout first grows out of the pot
 };
 
+const shuffled = (rand, list) => {
+  const a = list.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+};
+
+/**
+ * A random plan in which the stem always has free space: no step presses it
+ * through the table or back through the pot (stemBlocked in growth.js).
+ * `options.growth`: growth parameters; `options.history`: the days before this
+ * plan starts, when it continues a plant that is already there;
+ * `options.avoidFirst`: faces the first step must not use.
+ */
 export function generatePlan(pot, seed, options = {}) {
   const o = { ...DEFAULT_PLAN_OPTIONS, ...options };
   const rand = rng(seed);
   const bottoms = allowedBottoms(pot);
-  const steps = [];
+  const history = o.history || [];
+  let start = startStem(pot, o.growth);
+  for (const pose of history) start = growDays(pot, start, pose, 1, o.growth);
+  // How often the pot should move, to compare attempts.
+  const wanted = Math.floor(o.days / ((o.minStepDays + o.maxStepDays) / 2));
+
+  let best = null;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const steps = [];
+    let stem = start;
+    let day = 0;
+    if (o.uprightDays > 0) {
+      const first = { ...defaultPose(pot), days: Math.min(o.uprightDays, o.days) };
+      steps.push(first);
+      stem = growDays(pot, stem, first, first.days, o.growth);
+      day += first.days;
+    }
+    while (day < o.days) {
+      const prev = steps.at(-1) || history.at(-1);
+      const len = o.minStepDays + Math.floor(rand() * (o.maxStepDays - o.minStepDays + 1));
+      const days = Math.min(len, o.days - day);
+      const next = freeStep(pot, stem, prev, days, rand, bottoms, o.growth, steps.length ? [] : o.avoidFirst);
+      if (steps.length && next.bottom === steps.at(-1).bottom) steps.at(-1).days += days;
+      else steps.push({ ...next, days });
+      stem = growDays(pot, stem, next, days, o.growth);
+      day += days;
+    }
+    // The target line shows the whole plant at once, so also prefer plans in
+    // which the finished shape stays above the table in every position.
+    const clear = steps.every((step) => stemBlocked(pot, stem.points, step) === 0);
+    const score = steps.length + (clear ? 100 : 0);
+    if (!best || score > best.score) best = { steps, score };
+    if (clear && steps.length >= wanted) break;
+  }
+  return best.steps;
+}
+
+/**
+ * A pose for the next `days` in which the stem stays free. Prefers a face other
+ * than the previous one; when nothing else is free the pot stays as it is.
+ */
+function freeStep(pot, stem, prev, days, rand, bottoms, growth, avoid = []) {
+  let least = null;
+  const others = shuffled(rand, bottoms.filter((b) => !prev || b !== prev.bottom));
+  const order = [...others.filter((b) => !avoid?.includes(b)), ...(prev ? [prev.bottom] : [])];
+  for (const bottom of order) {
+    const pose = prev && bottom === prev.bottom ? copyPose(prev) : { bottom, window: pick(rand, windowFaces(pot, bottom)) };
+    const blocked = stemBlocked(pot, growDays(pot, stem, pose, days, growth).points, pose);
+    if (blocked === 0) return pose;
+    if (!least || blocked < least.blocked) least = { pose, blocked };
+  }
+  return least.pose;
+}
+
+/**
+ * Keep a changed plan possible. When the pot was placed differently (or a step
+ * was edited), later steps may press the plant through the table. Those steps
+ * get another face; all others stay. Steps that start before `fromDay` are
+ * never touched. Returns { plan, changed: number of steps replaced }.
+ */
+export function repairPlan(pot, plan, log, fromDay, growth, seed = 1) {
+  const days = effectiveDays(plan, log);
+  const rand = rng(seed);
+  const bottoms = allowedBottoms(pot);
+  const out = [];
+  let stem = startStem(pot, growth);
+  let changed = 0;
   let day = 0;
-  if (o.uprightDays > 0) {
-    steps.push({ ...defaultPose(pot), days: Math.min(o.uprightDays, o.days) });
-    day += steps[0].days;
+  for (const step of plan) {
+    let pose = step;
+    const end = day + step.days;
+    if (day >= fromDay) {
+      const after = growDays(pot, stem, step, step.days, growth);
+      if (stemBlocked(pot, after.points, step) > 0) {
+        pose = freeStep(pot, stem, out.at(-1), step.days, rand, bottoms, growth, [step.bottom]);
+        if (pose.bottom !== step.bottom) changed++;
+      }
+      stem = pose === step ? after : growDays(pot, stem, pose, step.days, growth);
+    } else {
+      for (let d = day; d < end; d++) stem = growDays(pot, stem, days[d], 1, growth);
+    }
+    out.push({ ...copyPose(pose), days: step.days });
+    day = end;
   }
-  while (day < o.days) {
-    const prev = steps[steps.length - 1];
-    const choices = bottoms.filter((b) => !prev || b !== prev.bottom);
-    const bottom = pick(rand, choices);
-    const window = pick(rand, windowFaces(pot, bottom));
-    const len = o.minStepDays + Math.floor(rand() * (o.maxStepDays - o.minStepDays + 1));
-    const days = Math.min(len, o.days - day);
-    steps.push({ bottom, window, days });
-    day += days;
-  }
-  return steps;
+  return { plan: changed ? compressDays(expandPlan(out)) : plan, changed };
 }
 
 export const totalDays = (plan) => plan.reduce((s, step) => s + step.days, 0);
@@ -60,19 +144,22 @@ export const totalDays = (plan) => plan.reduce((s, step) => s + step.days, 0);
 /** One pose per day. */
 export function expandPlan(plan) {
   const out = [];
-  for (const step of plan) for (let i = 0; i < step.days; i++) out.push({ bottom: step.bottom, window: step.window });
+  for (const step of plan) for (let i = 0; i < step.days; i++) out.push(copyPose(step));
   return out;
 }
 
-const samePose = (a, b) => a && b && a.bottom === b.bottom && a.window === b.window;
+/** The same faces (a measured turn of some degrees does not count as different). */
+export const samePose = (a, b) => !!a && !!b && a.bottom === b.bottom && a.window === b.window;
+/** Exactly the same placement, measured turn included. */
+const identical = (a, b) => samePose(a, b) && JSON.stringify(a.R) === JSON.stringify(b.R);
 
 /** Group consecutive equal days back into steps. */
 export function compressDays(dayPoses) {
   const steps = [];
   for (const pose of dayPoses) {
     const last = steps[steps.length - 1];
-    if (last && samePose(last, pose)) last.days += 1;
-    else steps.push({ bottom: pose.bottom, window: pose.window, days: 1 });
+    if (last && identical(last, pose)) last.days += 1;
+    else steps.push({ ...copyPose(pose), days: 1 });
   }
   return steps;
 }
@@ -80,7 +167,7 @@ export function compressDays(dayPoses) {
 /** Change days `from`..`to` (inclusive) of the plan to `pose`. */
 export function setDays(plan, from, to, pose) {
   const days = expandPlan(plan);
-  for (let d = from; d <= to; d++) days[d] = { bottom: pose.bottom, window: pose.window };
+  for (let d = from; d <= to; d++) days[d] = copyPose(pose);
   for (let d = 0; d < days.length; d++) if (!days[d]) days[d] = days[d - 1];
   return compressDays(days);
 }
@@ -88,10 +175,10 @@ export function setDays(plan, from, to, pose) {
 /**
  * What the pot did / will do each day: the logged pose where there is one,
  * otherwise the plan.
- * `log` maps day number -> { bottom, window, source }.
+ * `log` maps day number -> { bottom, window, R?, source }.
  */
 export function effectiveDays(plan, log = {}) {
-  return expandPlan(plan).map((pose, d) => (log[d] ? { bottom: log[d].bottom, window: log[d].window } : pose));
+  return expandPlan(plan).map((pose, d) => (log[d] ? copyPose(log[d]) : pose));
 }
 
 /** Days on which the log differs from the plan. */
@@ -133,21 +220,20 @@ export function stepAt(plan, day) {
 /**
  * Another plan that keeps days 0..fromDay-1 of `plan` and generates new steps
  * from `fromDay` to the end (same length), from `seed`. The first new step
- * is never the same as the current plan's step on `fromDay`, so the
- * alternative really starts differently.
+ * is not the same as the current plan's step on `fromDay`, so the alternative
+ * really starts differently (unless no other face leaves room for the plant).
+ * `options.log`: what really happened, for the plant as it is now.
  */
 export function alternativePlan(pot, plan, fromDay, seed, options = {}) {
+  const { log = {}, ...rest } = options;
   const days = expandPlan(plan);
   const from = Math.max(0, Math.min(days.length - 1, fromDay));
-  const rest = days.length - from;
-  const before = days.slice(0, from);
-  const prev = before.at(-1) || days[from];
-  const current = days[from];
-  let gen = null;
-  for (let tries = 0; tries < 20; tries++) {
-    gen = generatePlan(pot, seed + tries * 7919, { ...options, days: rest, uprightDays: from === 0 ? DEFAULT_PLAN_OPTIONS.uprightDays : 0 });
-    const first = gen[0];
-    if (from === 0 || (first.bottom !== current.bottom && first.bottom !== prev.bottom)) break;
-  }
-  return compressDays([...before, ...expandPlan(gen)]);
+  const gen = generatePlan(pot, seed, {
+    ...rest,
+    days: days.length - from,
+    uprightDays: from === 0 ? DEFAULT_PLAN_OPTIONS.uprightDays : 0,
+    history: effectiveDays(plan, log).slice(0, from),
+    avoidFirst: from === 0 ? [] : [days[from].bottom],
+  });
+  return compressDays([...days.slice(0, from), ...expandPlan(gen)]);
 }
